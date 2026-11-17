@@ -26,7 +26,7 @@ NAME_RE = re.compile(r"^map[a-z0-9_]{1,20}$")
 SYSTEM_TYPES = {
     "step_part", "step_part2", "step_part3", "step_part4", "red_skin", "blue_skin", "yellow_skin",
     "green_skin", "center", "camera", "trumpline_partciles", "teleport1", "teleport2", "star_part",
-    "shield1", "shield2", "shield3", "shield4", "Sprite2",
+    "shield1", "shield2", "shield3", "shield4", "Sprite2", "tagback_ring",
 }
 WORLD_LAYERS = ("bg", "bg2", "game", "game2")
 BG_SIZE = (3000, 1250)  # background picture size for a 6000x2500 map (drawn at 2x)

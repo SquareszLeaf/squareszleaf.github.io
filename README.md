@@ -34,4 +34,14 @@ Fish paths, teleporters and start spots are saved in `maps/<map>.json` and appli
 ## Mods
 
 Game changes live in `scripts/mods.js` (the exported engine in `scripts/c3runtime.js` is left untouched).
-`scripts/mods_tables.js` is generated from `data.json` by `python3 tools/gen_powerup_tables.py`; re-run it if the powerup events in `data.json` change.
+`scripts/mods_tables.js` is generated from `data.json` by `python3 tools/gen_powerup_tables.py`; re-run it if the powerup, clone or tag events in `data.json` change.
+
+## Game modes
+
+GAME SETTINGS on the "choose map" screen has three extra rows (kept until the page is reloaded, like BUFFS and TIME, so RESTART keeps them):
+
+- **MODE: NORMAL / CROWN.** In crown mode "it" holds a crown, and whoever has it when time runs out wins. A shield stops people stealing the crown from you.
+- **POINTS: ON / OFF.** Timers under the clock count how long each player has been "it". When time runs out, the most time loses (or wins, in crown mode).
+- **TAGBACKS: ON / OFF.** OFF means the player who just stopped being "it" can't get it straight back for 1 second (a ring shows around them).
+
+The buttons, pictures and variables are added to `data.json` by `python3 tools/add_game_modes.py`; the rules are in `scripts/mods.js` (section 9).

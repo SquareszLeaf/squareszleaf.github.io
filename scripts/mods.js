@@ -11,7 +11,9 @@
 //  5. Hidden "it" arrow  - the arrow over whoever is "it" fades out while they use clones or invisibility
 //  6. Custom maps        - fish platforms, teleporter pairs and start spots from the map editor
 //  7. Slope tilt fix     - players lean the short way onto slopes instead of doing a backflip
-//  8. Camera zoom limit  - the camera never zooms out past the edges of the map
+//  8. Camera            - zooms out enough to keep every player on screen, and centres the map
+//                          when it gets smaller than the screen
+//  9. Game modes         - crown mode, points (time spent "it") and no tagbacks, from GAME SETTINGS
 {
     const C3 = self.C3;
     const T = self.TagModTables;
@@ -638,7 +640,7 @@
         if (round.ticks++ < 3) placeStarts(runtime);  // in case the first tick's events moved them
         if (round.extras.teleports) {
             const t1 = runtime.GetObjectClassByName("teleport1"), t2 = runtime.GetObjectClassByName("teleport2");
-            const a = round.pair ? round.pair.a : [-5000, -5000], b = round.pair ? round.pair.b : [-5000, -5000];
+            const a = round.pair ? round.pair.a : [-5000, PARK_Y], b = round.pair ? round.pair.b : [-5000, PARK_Y];
             for (const inst of (t1 ? t1.GetInstances() : [])) setPos(inst, a[0], a[1]);
             for (const inst of (t2 ? t2.GetInstances() : [])) setPos(inst, b[0], b[1]);
         }
@@ -673,13 +675,15 @@
         };
     } else console.warn("[mods] slope tilt expression not found; tilt fix skipped");
 
-    // ---------------------------------------------------------------- 8. camera zoom limit
+    // ---------------------------------------------------------------- 8. camera: keep everyone on screen
     // The camera zooms to 1 - (distance between the two farthest-apart players) / (viewport width * 3.5).
-    // On a big map (the water map is ~5800 wide with a high ceiling) that drops below the size of the
-    // map itself, or even below 0: the view ends up pinned in a corner with empty space around it.
-    // So: never zoom out wider than the map. A map is wider than a screen, so to fit its full width the
-    // view is taller than the map; when the map has walls/ceiling above its top edge (y < 0) the camera
-    // may show that extra room up there (the sky colour fills it) instead of empty space below the floor.
+    // On a big map (the water map is ~5800 wide with a high ceiling) that is not always enough to show
+    // everyone (and can even drop below 0), and once the view gets bigger than the map, the engine pins
+    // the map into the top-left corner. So:
+    //  - zoom out further whenever that's needed to keep every player on screen, but not way further
+    //  - when the view is bigger than the map, centre the map instead of pinning it in a corner
+    //  - a map whose walls/ceiling reach above its top edge (y < 0) counts that space as part of the map,
+    //    so players flying up there stay visible
     const roomCache = new WeakMap();
     function roomAbove(layout) {  // how far the map's solid ground reaches above y = 0
         let room = roomCache.get(layout);
@@ -698,27 +702,233 @@
     }
     const isMap = layout => layout.GetName().startsWith("map");
     const LayoutProto = C3.Layout.prototype;
-    const origTopBound = LayoutProto.GetScrollTopBound;
-    LayoutProto.GetScrollTopBound = function () {
-        const bound = origTopBound.call(this);
-        return isMap(this) && isFinite(bound) ? bound - roomAbove(this) : bound;
+    const orig = {
+        L: LayoutProto.GetScrollLeftBound, R: LayoutProto.GetScrollRightBound,
+        T: LayoutProto.GetScrollTopBound, B: LayoutProto.GetScrollBottomBound,
     };
+    // the engine's scroll limits keep the view inside the map; if the view is bigger than the map
+    // they cross over (lo > hi) and the engine pins the map in a corner, so centre it instead
+    function limits(lo, hi, centre) {
+        return lo > hi ? [centre, centre] : [lo, hi];
+    }
+    function horizontal(layout) {
+        const lo = orig.L.call(layout), hi = orig.R.call(layout);
+        if (!isMap(layout) || !isFinite(lo)) return [lo, hi];
+        return limits(lo, hi, layout.GetWidth() / 2);
+    }
+    function vertical(layout) {
+        const lo = orig.T.call(layout), hi = orig.B.call(layout);
+        if (!isMap(layout) || !isFinite(lo)) return [lo, hi];
+        const room = roomAbove(layout);
+        return limits(lo - room, hi, (layout.GetHeight() - room) / 2);
+    }
+    LayoutProto.GetScrollLeftBound = function () { return horizontal(this)[0]; };
+    LayoutProto.GetScrollRightBound = function () { return horizontal(this)[1]; };
+    LayoutProto.GetScrollTopBound = function () { return vertical(this)[0]; };
+    LayoutProto.GetScrollBottomBound = function () { return vertical(this)[1]; };
+
     const ZOOM_EXPR = 51;  // only used by the 4 SetLayerScale actions in the camera event
+    const EDGE = { x: 400, y: 500 };  // room kept around the players (their size, plus the timer at the top)
+    const SLACK = 0.85;               // zoom out at most ~15% further than needed to fit everyone
     if (EXPRS && /C3\.distanceTo\(.*\* 3\.5\)\)\)/.test(String(EXPRS[ZOOM_EXPR]))) {
         const origZoom = EXPRS[ZOOM_EXPR];
         EXPRS[ZOOM_EXPR] = p => {
             const zoom = origZoom(p);
+            const [hiX, hiY, loX, loY] = [0, 1, 2, 3].map(i => p._GetNode(i).GetVar());
             return () => {
                 const z = zoom();
                 const runtime = self.c3_runtimeInterface && self.c3_runtimeInterface._localRuntime;
                 const layout = runtime && runtime.GetMainRunningLayout();
                 if (!layout || !isMap(layout)) return z;
-                const fit = Math.max(runtime.GetViewportWidth() / layout.GetWidth(),
-                                     runtime.GetViewportHeight() / (layout.GetHeight() + roomAbove(layout)));
-                return Math.max(z, Math.min(fit, 1));
+                const dx = Math.abs(hiX.GetValue() - loX.GetValue()) + EDGE.x;
+                const dy = Math.abs(hiY.GetValue() - loY.GetValue()) + EDGE.y;
+                const fitAll = Math.min(1, runtime.GetViewportWidth() / dx, runtime.GetViewportHeight() / dy);
+                // the game's own zoom, but never so close that someone is off screen,
+                // and never much further out than it takes to show everyone
+                return Math.min(Math.max(z, fitAll * SLACK), fitAll);
             };
         };
-    } else console.warn("[mods] camera zoom expression not found; zoom limit skipped");
+    } else console.warn("[mods] camera zoom expression not found; zoom fix skipped");
+
+    // The game parks unused things just above the top edge of the map (the 4th player's skin in a
+    // 3-player game, the shield bubbles, ...), where the camera never used to look. Now that it can,
+    // move that parking spot far away.
+    const PARK_Y = -100000;
+    const SHIELD_PARK_EXPR = 179;  // the -150 in the 4 "shield1..4: set position to (-150, -150)" actions
+    if (EXPRS && String(EXPRS[SHIELD_PARK_EXPR]).replace(/\s/g, "") === "()=>-150")
+        EXPRS[SHIELD_PARK_EXPR] = () => PARK_Y;
+    else console.warn("[mods] shield parking expression not found; shields may show above the map");
+    // everything the maps park above their top edge at the start of a round (the map's own walls,
+    // ceiling and decorations up there are left alone)
+    const PARKED = new Set([
+        "red_skin", "blue_skin", "yellow_skin", "green_skin", "shield1", "shield2", "shield3", "shield4",
+        "Sprite2", "star_part", "step_part", "step_part2", "step_part3", "step_part4",
+        "teleport1", "teleport2", "trumpline_partciles",
+    ]);
+    function parkAway(runtime) {
+        const layout = runtime.GetMainRunningLayout();
+        if (!layout || !isMap(layout)) return;
+        for (const name of PARKED) {
+            const cls = runtime.GetObjectClassByName(name);
+            if (!cls) continue;
+            for (const inst of cls.GetInstances()) {
+                const wi = inst.GetWorldInfo();
+                if (wi.GetY() >= 0) continue;
+                wi.SetY(PARK_Y + wi.GetY());
+                wi.SetBboxChanged();
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 9. game modes
+    // Picked in the GAME SETTINGS window on the "choose map" screen (tools/add_game_modes.py added
+    // the buttons and 3 global variables). Like BUFFS and TIME they last until the page is reloaded.
+    //  - Crown:       "it" is the crown: whoever holds it when time runs out WINS. A shield stops
+    //                 people stealing the crown from you (normally it stops you being tagged).
+    //  - Points:      the timers under the clock count how long each player has been "it". When time
+    //                 runs out, the one with the most time loses (or wins, in crown mode).
+    //  - No tagbacks: right after a tag, the player who just stopped being "it" can't get it straight
+    //                 back for a second (a ring shows around them).
+    const MODE_VARS = { crown: 418230571906311, points: 418230571906312, noTagback: 418230571906313 };
+    const VODA_SID = 149186097776654, TIMER_SID = 788414913525630, PLAYERS_COUNT_SID = 771156398002663;
+    const TAGBACK_TIME = 1;           // seconds
+    const POINT_COLORS = ["#ff6060", "#55aaff", "#ffd84a", "#66dd70"];
+    const modes = { crown: false, points: false, noTagback: false };
+    const game = { itTime: [0, 0, 0, 0], lastTag: null, decided: true };
+    const blockedTag = new Map();     // tag SetVar SID -> tick it was blocked on
+    const tagOfAction = new Map();    // puff/sound/... action SID -> its tag's SetVar SID
+    for (const [sid, [, , others]] of T.TAGS || []) for (const a of others) tagOfAction.set(a, sid);
+
+    const eventVar = (runtime, sid) => runtime.GetEventSheetManager().GetEventVariableBySID(sid);
+    const varValue = (runtime, sid) => { const v = eventVar(runtime, sid); return v ? v.GetValue() : 0; };
+    function picked(runtime, n) {
+        const sol = runtime.GetObjectClassByName("p" + n).GetCurrentSol().GetInstances();
+        return sol.length ? sol[0] : null;
+    }
+    function realPlayer(runtime, n) {
+        const cls = runtime.GetObjectClassByName("p" + n);
+        return (cls && cls.GetInstances().find(i => !i.IsDestroyed() && getVar(i, "isDecoy") === 0)) || null;
+    }
+    const shielded = inst => !!inst && getVar(inst, "shield") === 1;  // set to 1 by the shield powerup
+
+    function tagAllowed(runtime, from, to) {
+        // normally a shield protects you from being tagged; in crown mode it protects the crown holder
+        if (shielded(picked(runtime, modes.crown ? from : to))) return false;
+        const last = game.lastTag;
+        if (modes.noTagback && last && last.from === to && runtime.GetGameTime() - last.time < TAGBACK_TIME)
+            return false;
+        return true;
+    }
+    function tagBlocked(runtime) {  // is the current action part of a tag that was just blocked?
+        const tag = tagOfAction.get(currentSID(runtime));
+        return tag !== undefined && blockedTag.get(tag) === runtime.GetTickCount();
+    }
+
+    const origSetVar = SysActs.SetVar;
+    SysActs.SetVar = function (v, value) {
+        const runtime = this._runtime;
+        const sid = currentSID(runtime);
+        const tag = T.TAGS && T.TAGS.get(sid);
+        if (tag) {
+            if (!tagAllowed(runtime, tag[0], tag[1])) {
+                blockedTag.set(sid, runtime.GetTickCount());
+                return;
+            }
+            game.lastTag = { from: tag[0], to: tag[1], time: runtime.GetGameTime() };
+        }
+        return origSetVar.call(this, v, value);
+    };
+    const modeCreateObject = SysActs.CreateObject;
+    SysActs.CreateObject = function (...args) {
+        if (tagBlocked(this._runtime)) return;  // no "tagged" puff
+        return modeCreateObject.apply(this, args);
+    };
+    const AudioActs = C3.Plugins.Audio && C3.Plugins.Audio.Acts;
+    if (AudioActs && AudioActs.Play) {
+        const origPlay = AudioActs.Play;
+        AudioActs.Play = function (...args) {
+            if (tagBlocked(this._runtime)) return;  // no "tagged" sound
+            return origPlay.apply(this, args);
+        };
+    }
+
+    function startModes(runtime) {
+        const layout = runtime.GetMainRunningLayout();
+        if (!layout || !isMap(layout)) return;
+        for (const k in MODE_VARS) modes[k] = varValue(runtime, MODE_VARS[k]) === 1;
+        game.itTime = [0, 0, 0, 0];
+        game.lastTag = null;
+        game.decided = false;
+        const frame = (name, f) => {
+            const cls = runtime.GetObjectClassByName(name);
+            for (const i of cls ? cls.GetInstances() : []) i.GetSdkInstance()._SetAnimFrame(f);
+        };
+        frame("Sprite2", modes.crown ? 1 : 0);           // crown instead of the "it" arrow
+        frame("win_lose_counter", modes.crown ? 1 : 0);  // WIN instead of LOSE
+        const text = runtime.GetObjectClassByName("points_text");
+        for (const t of text ? text.GetInstances() : []) {
+            t.GetWorldInfo().SetVisible(modes.points);
+            t.GetSdkInstance()._SetText("");
+        }
+    }
+
+    function playersInGame(runtime) {
+        return Math.max(2, Math.min(4, varValue(runtime, PLAYERS_COUNT_SID) || 2));
+    }
+
+    function tickModes(runtime) {
+        const timerText = runtime.GetObjectClassByName("SpriteFont");
+        const clock = timerText && timerText.GetInstances()[0];
+        const timeLeft = varValue(runtime, TIMER_SID);
+        const playing = !!clock && clock.GetWorldInfo().IsVisible() && timeLeft > 0;
+        const it = varValue(runtime, VODA_SID);
+        if (modes.points && playing && it >= 1 && it <= 4) game.itTime[it - 1] += runtime.GetDt();
+        if (modes.points && !game.decided && timeLeft <= 0) {
+            // time's up: whoever was "it" the longest is the one the game-over screen shows
+            const n = playersInGame(runtime);
+            let best = it >= 1 && it <= n ? it : 1;
+            for (let k = 1; k <= n; k++) if (game.itTime[k - 1] > game.itTime[best - 1]) best = k;
+            eventVar(runtime, VODA_SID).SetValue(best);
+            game.decided = true;
+        }
+        if (timeLeft <= 0) game.decided = true;
+
+        const text = runtime.GetObjectClassByName("points_text");
+        const pt = text && text.GetInstances()[0];
+        if (pt) pt.GetWorldInfo().SetVisible(modes.points && !!clock && clock.GetWorldInfo().IsVisible());  // shown with the clock
+        if (pt && modes.points) {
+            const parts = [];
+            for (let k = 0; k < playersInGame(runtime); k++)
+                parts.push(`[color=${POINT_COLORS[k]}]${Math.floor(game.itTime[k])}[/color]`);
+            const str = parts.join("    ");
+            const sdk = pt.GetSdkInstance();
+            if (sdk.GetText() !== str) sdk._SetText(str);
+            if (clock) {
+                const wi = pt.GetWorldInfo(), cw = clock.GetWorldInfo();
+                if (wi.GetX() !== cw.GetX() || wi.GetY() !== cw.GetY() + 100) {
+                    wi.SetXY(cw.GetX(), cw.GetY() + 100);
+                    wi.SetBboxChanged();
+                }
+            }
+        }
+
+        const ringCls = runtime.GetObjectClassByName("tagback_ring");
+        const ring = ringCls && ringCls.GetInstances()[0];
+        if (ring) {
+            const wi = ring.GetWorldInfo();
+            const last = game.lastTag;
+            const age = last ? runtime.GetGameTime() - last.time : Infinity;
+            const who = modes.noTagback && age < TAGBACK_TIME && realPlayer(runtime, last.from);
+            if (who) {
+                const pw = who.GetWorldInfo();
+                wi.SetXY(pw.GetX(), pw.GetY() - 8);
+                wi.SetOpacity(Math.min(1, (TAGBACK_TIME - age) / 0.25));  // fades out at the end
+            } else {
+                wi.SetXY(0, PARK_Y);
+            }
+            wi.SetBboxChanged();
+        }
+    }
 
     // ---------------------------------------------------------------- per-tick hook
     let warned = false;
@@ -735,6 +945,7 @@
             tickClones(runtime, now);
             tickArrow(runtime);
             tickMap(runtime, now);
+            tickModes(runtime);
         } catch (err) {
             if (!warned) console.error("[mods] tick error", err);
             warned = true;
@@ -751,6 +962,8 @@
         });
         runtime.Dispatcher().addEventListener("afterlayoutstart", () => {
             try { startRound(runtime); } catch (err) { console.error("[mods] map setup error", err); }
+            try { parkAway(runtime); } catch (err) { console.error("[mods] parking error", err); }
+            try { startModes(runtime); } catch (err) { console.error("[mods] game mode error", err); }
         });
     }, 50);
 }
