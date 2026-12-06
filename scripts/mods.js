@@ -6,7 +6,8 @@
 //  1. Resume countdown   - unpausing counts 3-2-1-GO before the game continues
 //  2. Powerup stacking   - grabbing the same powerup again makes it stronger and last longer,
 //                          and overlapping powerups no longer cancel each other early
-//  3. Evil star          - rare "imposter" star that slows whoever grabs it
+//  3. Evil star          - rare "imposter" star that slows whoever grabs it (after a minute
+//                          untouched it turns into a real powerup)
 //  4. Better clones      - 4 clones that move randomly instead of in sync, plus more smoke
 //  5. Hidden "it" arrow  - the arrow over whoever is "it" fades out while they use clones or invisibility
 //  6. Custom maps        - fish platforms, teleporter pairs and start spots from the map editor
@@ -219,6 +220,8 @@
     const EVIL_SPEED = 0.5;         // speed multiplier per stack
     const EVIL_TINT = [0.75, 0.45, 1];
     const ITEM_SPAWN_FRAME_SID = 948433237008764;  // "item: set frame to choose(...)" after spawning
+    const REAL_FRAMES = [0, 1, 2, 3, 4, 5, 6, 9];  // what that choose(...) picks from
+    const EVIL_LIFETIME = 60;       // seconds nobody grabs it: everyone's spotted it, so it becomes a real powerup
 
     const origSetAnimFrame = SpriteActs.SetAnimFrame;
     SpriteActs.SetAnimFrame = function (frame) {
@@ -279,6 +282,7 @@
         return f === EVIL_FRAME || f === EVIL_FACE_FRAME;
     };
 
+    const evilBorn = new WeakMap();   // item -> game time it was first seen as an evil star
     const evilFlash = new WeakMap();  // item -> game time of its next flash
     function flashEvil(item, now) {
         let next = evilFlash.get(item);
@@ -306,6 +310,15 @@
         }
         for (const item of itemCls.GetInstances()) {
             if (item.IsDestroyed() || !isEvil(item)) continue;
+            let born = evilBorn.get(item);
+            if (born === undefined) evilBorn.set(item, born = now);
+            if (now - born >= EVIL_LIFETIME) {  // swap it for a real powerup, in a puff of smoke
+                const wi = item.GetWorldInfo();
+                smoke(runtime, wi.GetX(), wi.GetY(), 6, 30);
+                item.GetSdkInstance()._SetAnimFrame(REAL_FRAMES[Math.floor(Math.random() * REAL_FRAMES.length)]);
+                runtime.UpdateRender();
+                continue;
+            }
             flashEvil(item, now);
             pick: for (const name of PLAYERS) {
                 for (const p of runtime.GetObjectClassByName(name).GetInstances()) {
