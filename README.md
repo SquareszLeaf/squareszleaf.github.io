@@ -44,13 +44,27 @@ Opens the map editor at http://localhost:5501/tools/map-editor.html.
 - **Jump guide** shows how high/far a player can jump at the mouse. **Preview fish** plays the fish paths.
 - **Test in game** saves and opens the game in test mode: whichever map you pick opens the one you're editing.
 - Scroll/pinch to zoom, drag empty space (or hold Space) to pan. Ctrl+Z undo, Ctrl+D duplicate, Del delete.
+- **Several at once**: Shift+click objects to add or remove them, or Shift+drag on empty space to box everything it touches
+  (Ctrl/Cmd+A selects everything). Drag any of them to move them all; arrows, Ctrl+D and Del work on all of them, Esc lets go.
+- If importing or saving says the editor server is out of date, its code changed since you started it: Ctrl+C it and run it again.
 
 Underwater decorations (rock, coral, seaweed, starfish, shell, bubbles, fish) are the `water_decor` object in the Decor tool;
 `python3 tools/make_water_decor.py` redraws them. Sloped ground/platforms on editor-made maps get the game's invisible
 slope markers automatically, so players lean on them.
 
-`map_water` is on the "choose map" screen (4th island, added by `python3 tools/patch_data.py`). Other new maps aren't yet.
-Fish paths, teleporters and start spots are saved in `maps/<map>.json` and applied by `scripts/mods.js`.
+`map_water` is on the "choose map" screen (4th island, added by `python3 tools/patch_data.py`).
+Fish paths, teleporters, start spots and the title are saved in `maps/<map>.json` and applied by `scripts/mods.js`.
+
+## Extra maps
+
+Every map that isn't one of the 4 islands goes on the **EXTRA MAPS** page (the button next to GAME SETTINGS on the
+"choose map" screen). Tap a map's picture to play it; RESTART replays the same map (MAP: RANDOM only picks between the islands).
+
+To add one: in the map editor click **New map…**, name it (like `map_parkour1`), click empty space for the map settings,
+type a **Title**, build it and **Save**. Saving also takes the picture shown on the page (`maps/<map>.png`). Untick
+**Show on the EXTRA MAPS page** to hide one you're still working on. An extra map has no teleporters unless you add some.
+`map_test` ("TEST MAP") is a map to try things out on.
+The button comes from `python3 tools/add_extra_maps.py`; the page is `scripts/mods.js` section 13.
 
 ## Mods
 
@@ -59,13 +73,15 @@ Game changes live in `scripts/mods.js` (the exported engine in `scripts/c3runtim
 
 ## Game modes
 
-GAME SETTINGS on the "choose map" screen has three extra rows (kept until the page is reloaded, like BUFFS and TIME, so RESTART keeps them):
+GAME SETTINGS on the "choose map" screen has four extra rows and a 300 second TIME option (kept until the page is reloaded, like BUFFS and TIME, so RESTART keeps them):
 
 - **MODE: NORMAL / CROWN.** In crown mode "it" holds a crown, and whoever has it when time runs out wins. A shield stops people stealing the crown from you.
 - **POINTS: ON / OFF.** Timers under the clock count how long each player has been "it". When time runs out, the most time loses (or wins, in crown mode).
 - **TAGBACKS: ON / OFF.** OFF means the player who just stopped being "it" can't get it straight back for 1 second (a ring shows around them).
+- **MAP: SAME / RANDOM.** RANDOM makes RESTART on the game-over screen go to a different map each round.
+- **TIME: 300** (5 minutes), next to 60 / 120 / 180.
 
-The buttons, pictures and variables are added to `data.json` by `python3 tools/add_game_modes.py`; the rules are in `scripts/mods.js` (section 9).
+The buttons, pictures and variables are added to `data.json` by `python3 tools/add_game_modes.py`; the rules are in `scripts/mods.js` (sections 9 and 12).
 
 ## Intro video
 

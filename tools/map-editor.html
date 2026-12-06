@@ -189,7 +189,7 @@ const HITBOX_COLORS = { solid: "#ff5d8f", jumpthru: "#ffcf7a" };
 
 const TOOLS = [
   { id: "select", label: "Select", key: "V", color: "#e8eaf0",
-    help: "Click to select, drag to move. Drag empty space to pan. <b>Del</b> deletes, <b>Ctrl+D</b> duplicates, arrows nudge." },
+    help: "Click to select, drag to move. Drag empty space to pan. <b>Shift+click</b> picks several things, <b>Shift+drag</b> empty space to box them, then drag any of them to move them all. <b>Ctrl+A</b> selects everything. <b>Del</b> deletes, <b>Ctrl+D</b> duplicates, arrows nudge." },
   { id: "block", label: "Ground", key: "B", color: COLORS.block,
     help: "Drag to draw solid ground or a wall. Rotate it with the round handle to make a slope." },
   { id: "jumpthru", label: "Jump-thru", key: "U", color: COLORS.jumpthru,
@@ -311,6 +311,7 @@ function typeFrame(t, animName, frame) {
 let cur = null;   // { name, L, layers: {bg: [...]}, extras, types: {block, top, op, bg} }
 let items = [];   // { inst, layer, kind, top?, parent?, off? }
 let sel = null;   // { t: "item", item } | { t: "start", i } | { t: "tp", i, end } | { t: "pt", fish, i }
+let group = [];   // 2+ objects picked together (shift+click / shift+drag a box); sel is null then
 let dirty = false;
 let undoStack = [], redoStack = [];
 const hiddenLayers = new Set();
@@ -354,7 +355,7 @@ async function openMap(name) {
       bg: t(name + "_bg") >= 0 && typeByName[name + "_bg"].anims ? t(name + "_bg") : -1,
     },
   };
-  sel = null; undoStack = []; redoStack = []; dirty = false;
+  sel = null; group = []; undoStack = []; redoStack = []; dirty = false;
   rebuild();
   fitView();
   renderTools(); renderProps(); renderLayers();
@@ -416,6 +417,33 @@ function rebuild() {
     const it = items.find(i => i.inst[2] === sel.fish.inst[2]);
     sel = it ? { t: "pt", fish: it, i: Math.min(sel.i, it.fish.path.length - 1) } : null;
   }
+  if (group.length) {
+    const byUid = new Map(items.map(i => [i.inst[2], i]));
+    setSelection(group.map(g => byUid.get(g.inst[2])).filter(Boolean));
+  }
+}
+
+// ------------------------------------------------------------ picking several things
+// the objects that are selected right now (one, several, or none)
+function selectedItems() { return group.length ? group : sel && sel.t === "item" ? [sel.item] : []; }
+function setSelection(list) {
+  list = [...new Set(list)];
+  group = list.length > 1 ? list : [];
+  sel = list.length === 1 ? { t: "item", item: list[0] } : list.length ? null : (sel && sel.t !== "item" ? sel : null);
+}
+function pickable(it) {
+  return !hiddenLayers.has(it.layer) && !lockedLayers.has(it.layer) && it.kind !== "slope";
+}
+// everything touching a box (world coordinates), grass tops count as their ground
+function itemsInBox(x0, y0, x1, y1) {
+  const l = Math.min(x0, x1), r = Math.max(x0, x1), t = Math.min(y0, y1), b = Math.max(y0, y1);
+  const out = new Set();
+  for (const it of items) {
+    if (!pickable(it)) continue;
+    const a = aabb(it.inst);
+    if (a.r >= l && a.l <= r && a.b >= t && a.t <= b) out.add(it.parent || it);
+  }
+  return [...out];
 }
 
 // ============================================================ geometry
@@ -822,6 +850,14 @@ function draw() {
 
   // selection
   if (sel && sel.t === "item") drawSelection(sel.item);
+  if (group.length) drawGroup(group);
+  if (drag && drag.mode === "box") {
+    const [x0, y0, x1, y1] = drag.rect;
+    ctx.fillStyle = "#5b8cff22"; ctx.strokeStyle = "#5b8cff"; ctx.lineWidth = px(1.5); ctx.setLineDash([px(6), px(4)]);
+    ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.setLineDash([]);
+  }
   drawTidyMarks(); drawGuides(); drawSizeLabel();
 
   // screen size / jump guide at the mouse
@@ -877,6 +913,29 @@ function handlesOf(it) {
   const out = {};
   for (const [k, [lx, ly]] of Object.entries(pts)) { const [x, y] = rot(lx, ly, g.a); out[k] = [g.x + x, g.y + y]; }
   return out;
+}
+
+// several things selected: each one outlined, and a dashed box around them all
+function drawGroup(list) {
+  let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+  ctx.strokeStyle = "#5b8cff"; ctx.lineWidth = px(2);
+  for (const it of list) {
+    const g = geo(it.inst), bx = box(g);
+    ctx.save(); ctx.translate(g.x, g.y); ctx.rotate(g.a);
+    ctx.fillStyle = "#5b8cff26"; ctx.fillRect(bx.l, bx.t, bx.r - bx.l, bx.b - bx.t);
+    ctx.strokeRect(bx.l, bx.t, bx.r - bx.l, bx.b - bx.t);
+    ctx.restore();
+    for (const o of [it, it.top].filter(Boolean)) {
+      const a = aabb(o.inst);
+      l = Math.min(l, a.l); t = Math.min(t, a.t); r = Math.max(r, a.r); b = Math.max(b, a.b);
+    }
+  }
+  const pad = px(8);
+  ctx.setLineDash([px(6), px(4)]); ctx.lineWidth = px(1.5);
+  ctx.strokeRect(l - pad, t - pad, r - l + 2 * pad, b - t + 2 * pad);
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#5b8cff"; ctx.font = `bold ${px(13)}px system-ui`; ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+  ctx.fillText(`${list.length} selected`, l - pad, t - pad - px(4));
 }
 
 function drawSelection(it) {
@@ -1096,16 +1155,33 @@ canvas.addEventListener("pointerdown", e => {
   }
 
   if (tool === "select") {
-    const h = handleAt(wx, wy);
+    const h = handleAt(wx, wy);  // a handle of the one selected object (shift+drag a corner keeps its shape)
     if (h) {
       beginChange();
       const g = geo(sel.item.inst);
       drag = { mode: h === "rot" ? "rotate" : "resize", handle: h, g0: g, b0: box(g) };
       return;
     }
-    const hit = pickAt(wx, wy);
+    const hit0 = pickAt(wx, wy);
+    if (e.shiftKey && (!hit0 || hit0.t === "item")) {
+      if (!hit0) {  // shift+drag on empty space: box select
+        drag = { mode: "box", rect: [wx, wy, wx, wy], base: selectedItems().slice() };
+        return;
+      }
+      const list = selectedItems().slice(), k = list.indexOf(hit0.item);
+      if (k >= 0) list.splice(k, 1); else list.push(hit0.item);
+      setSelection(list);
+      renderProps(); redraw();
+      if (k < 0) { beginChange(); drag = { mode: "groupmove", wx, wy, lead: hit0.item }; }  // can drag straight away
+      return;
+    }
+    if (hit0 && hit0.t === "item" && group.includes(hit0.item)) {  // drag the whole group
+      beginChange(); drag = { mode: "groupmove", wx, wy, lead: hit0.item };
+      return;
+    }
+    const hit = hit0;
     if (hit && hit.t === "pt" && e.altKey) { deletePathPoint(hit); return; }
-    sel = hit;
+    sel = hit; group = [];
     renderProps();
     if (hit) { beginChange(); drag = { mode: "move", wx, wy, last: [wx, wy], moved: false }; }
     else drag = { mode: "pan", sx, sy, vx: view.x, vy: view.y };
@@ -1220,6 +1296,23 @@ canvas.addEventListener("pointermove", e => {
   }
   freeDrag = e.altKey; guides = [];
   if (drag.mode === "draw") { drag.rect[2] = snapCoord(wx, "x", drag.targets); drag.rect[3] = snapCoord(wy, "y", drag.targets); redraw(); return; }
+  if (drag.mode === "box") {
+    drag.rect[2] = wx; drag.rect[3] = wy;
+    setSelection([...drag.base, ...itemsInBox(...drag.rect)]);
+    redraw(); return;
+  }
+  if (drag.mode === "groupmove") {
+    // the one you grabbed snaps (to other objects' edges, then the grid); the rest move the same amount
+    const list = selectedItems(), lead = drag.lead;
+    if (!drag.start) {
+      drag.start = [lead.inst[0][0], lead.inst[0][1]];
+      drag.targets = snapTargets(list.flatMap(it => [it, it.top, it.parent, it.slope]));
+    }
+    const [dx, dy] = snapItemMove(lead, drag.start[0] + (wx - drag.wx) - lead.inst[0][0],
+      drag.start[1] + (wy - drag.wy) - lead.inst[0][1], drag.targets);
+    if (dx || dy) for (const it of list) moveItem(it, dx, dy);
+    renderPropsLight(); redraw(); return;
+  }
   if (drag.mode === "move") {
     if (!drag.start) drag.start = { ax: anchorOf(sel)[0], ay: anchorOf(sel)[1] };
     const [cx, cy] = anchorOf(sel);
@@ -1325,6 +1418,7 @@ canvas.addEventListener("pointerup", () => {
     });
     return;
   }
+  if (d.mode === "box") { renderProps(); redraw(); return; }
   if (d.mode !== "pan") { endChange(); renderProps(); redraw(); }
 });
 
@@ -1382,22 +1476,32 @@ addEventListener("keydown", e => {
   if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
   if (mod && e.key.toLowerCase() === "d") {
     e.preventDefault();
-    if (sel && sel.t === "item") change(() => { sel = { t: "item", item: duplicateItem(sel.item) }; });
+    if (group.length) duplicateGroup();
+    else if (sel && sel.t === "item") change(() => { sel = { t: "item", item: duplicateItem(sel.item) }; });
     return;
+  }
+  if (mod && e.key.toLowerCase() === "a") {  // select everything (not on hidden / locked layers)
+    e.preventDefault();
+    setSelection([...new Set(items.filter(pickable).map(it => it.parent || it))].filter(it => it.kind !== "bgimg"));
+    if (tool !== "select") setTool("select");
+    renderProps(); redraw(); return;
   }
   if (e.key === " ") { e.preventDefault(); if (!spaceDown) { spaceDown = true; canvas.style.cursor = "grab"; } return; }
   if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); deleteSel(); return; }
   if (e.key === "Escape" || e.key === "Enter") {
     if (pendingTp) { pendingTp = null; redraw(); }
     if (tool === "fish" && sel && sel.t === "pt") { sel = { t: "item", item: sel.fish }; setTool("select"); }
-    else if (e.key === "Escape") { sel = null; renderProps(); redraw(); }
+    else if (e.key === "Escape") { sel = null; group = []; renderProps(); redraw(); }
     return;
   }
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-  if (arrows[e.key] && sel) {
+  if (arrows[e.key] && (sel || group.length)) {
     e.preventDefault();
-    const n = e.shiftKey ? 50 : snapOn ? GRID : 1;
-    beginChange(); moveSel(arrows[e.key][0] * n, arrows[e.key][1] * n); endChange();
+    const n = e.shiftKey ? 50 : snapOn ? GRID : 1, [ax, ay] = arrows[e.key];
+    beginChange();
+    if (group.length) for (const it of group) moveItem(it, ax * n, ay * n);
+    else moveSel(ax * n, ay * n);
+    endChange();
     renderProps(); redraw(); return;
   }
   if ((e.key === "[" || e.key === "]") && sel && sel.t === "item") { cycleFrame(sel.item, e.key === "]" ? 1 : -1); return; }
@@ -1412,10 +1516,22 @@ addEventListener("keydown", e => {
 addEventListener("keyup", e => { if (e.key === " ") { spaceDown = false; canvas.style.cursor = ""; } });
 
 function deleteSel() {
+  if (group.length) {
+    const list = group.slice();
+    change(() => { group = []; sel = null; for (const it of list) deleteItem(it); });
+    return;
+  }
   if (!sel) return;
   if (sel.t === "item") change(() => { deleteItem(sel.item); sel = null; });
   else if (sel.t === "tp") change(() => { cur.extras.teleports.splice(sel.i, 1); sel = null; });
   else if (sel.t === "pt") deletePathPoint(sel);
+}
+
+function duplicateGroup() {
+  change(() => {
+    const uids = group.map(it => duplicateItem(it).inst[2]);  // duplicateItem rebuilds, so find the copies by uid
+    setSelection(items.filter(it => uids.includes(it.inst[2])));
+  });
 }
 
 function cycleFrame(it, dir) {
@@ -2022,6 +2138,17 @@ function renderProps() {
   const p = $("#props");
   p.replaceChildren();
   if (!cur) return;
+  if (group.length) {
+    const counts = {};
+    for (const it of group) { const n = NAMES[it.kind] || types[it.inst[1]].name; counts[n] = (counts[n] || 0) + 1; }
+    p.append(el("h2", {}, `${group.length} things selected`),
+      el("p", { className: "hint" }, Object.entries(counts).map(([n, c]) => `${c} × ${n}`).join(", ")),
+      el("p", { className: "hint" }, "Drag any of them to move them all, or use the arrow keys. Shift+click one to leave it out, Esc to let go."),
+      el("div", { className: "row" },
+        el("button", { on: { click: duplicateGroup } }, "Duplicate all"),
+        el("button", { className: "danger", on: { click: deleteSel } }, "Delete all")));
+    return;
+  }
   if (!sel) return renderMapProps(p);
   if (sel.t === "start") {
     p.append(el("h2", {}, `Player ${sel.i + 1} start`), el("p", { className: "hint" }, "Drag it where this player should start."));
@@ -2121,6 +2248,29 @@ function renderFishProps(p, it) {
 }
 let liveBefore = null;  // undo snapshot taken when the speed slider starts moving
 
+// the 4 islands on the "choose map" screen; every other map goes on the EXTRA MAPS page
+const MAIN_MAPS = ["map1", "map2", "map3", "map_water"];
+const isExtraMap = name => !MAIN_MAPS.includes(name);
+function gameListing() {
+  if (!isExtraMap(cur.name)) return [el("p", { className: "hint" }, "One of the 4 islands on the game's \"choose map\" screen.")];
+  const shown = !cur.extras.hidden;
+  return [
+    el("div", { className: "row" }, el("label", {}, "Title"),
+      el("input", { type: "text", value: cur.extras.title || "", maxLength: 40, placeholder: cur.name.replace(/^map_?/, "").replace(/_/g, " ").toUpperCase(),
+        style: "flex:1;min-width:0", on: { change: e => change(() => {
+          const v = e.target.value.trim();
+          if (v) cur.extras.title = v; else delete cur.extras.title;
+        }) } })),
+    el("div", { className: "row" }, el("label", { className: "chk" },
+      el("input", { type: "checkbox", checked: shown, on: { change: e => change(() => {
+        if (e.target.checked) delete cur.extras.hidden; else cur.extras.hidden = true;
+      }) } }), "Show on the EXTRA MAPS page")),
+    el("p", { className: "hint" }, shown
+      ? "In the game: choose map screen → EXTRA MAPS. Saving also takes the picture shown there."
+      : "Hidden: it's not on the EXTRA MAPS page (Test in game still opens it)."),
+  ];
+}
+
 function renderMapProps(p) {
   const W = cur.L[1], H = cur.L[2];
   const bg = cur.L[9].find(l => l[0] === "bg");
@@ -2131,6 +2281,7 @@ function renderMapProps(p) {
       numInput(H, v => resizeMap(cur.L[1], Math.max(1080, Math.round(v))), 100)),
     el("p", { className: "hint" }, `That's about ${Math.round(W / PLAYER.w)} players wide and ${Math.round(H / PLAYER.h)} tall, ` +
       `or ${(W / SCREEN.w).toFixed(1)} × ${(H / SCREEN.h).toFixed(1)} screens when zoomed in.`),
+    ...gameListing(),
     el("div", { className: "row" }, el("label", {}, "Sky"),
       el("input", { type: "color", value: hex, on: { change: e => change(() => {
         const v = e.target.value; bg[4] = [1, 3, 5].map(i => parseInt(v.slice(i, i + 2), 16)); }) } }),
@@ -2157,7 +2308,7 @@ function renderMapProps(p) {
     }) } }), "Custom teleporters")));
   p.append(el("p", { className: "hint" }, tp
     ? `${cur.extras.teleports.length} pair(s). Use the Teleport tool to add some. No pairs = no teleporters on this map.`
-    : "Off: this map keeps the teleporter spots built into the game."));
+    : isExtraMap(cur.name) ? "Off: no teleporters on this map." : "Off: this map keeps the teleporter spots built into the game."));
   p.append(el("div", { className: "row" },
     el("button", { title: "Round every position and size to whole pixels, straighten almost-straight things and close tiny gaps between ground pieces", on: { click: tidyMap } }, "Tidy up map")),
     el("p", { className: "hint" }, "Rounds positions/sizes to whole pixels and closes gaps or overlaps of 3px or less between ground, platforms and pictures (where players get stuck). Undo with Ctrl+Z."));
@@ -2332,12 +2483,43 @@ async function save() {
     for (const layer of L[9]) if (cur.layers[layer[0]]) layer[14] = JSON.parse(JSON.stringify(cur.layers[layer[0]]));
     if (bg) L[9].find(l => l[0] === "bg")[4] = bg[4].slice();
     dirty = false;
+    if (isExtraMap(cur.name)) {
+      try { await post(`/api/map-thumb?layout=${encodeURIComponent(cur.name)}`, await mapThumb()); }
+      catch (e) { setStatus("Saved, but not its picture for the EXTRA MAPS page: " + e.message, "warn"); return true; }
+    }
     setStatus("Saved ✓", "ok");
     return true;
   } catch (e) {
     setStatus("Save failed: " + e.message + (location.port ? "" : " (start it with python3 tools/editor_server.py maps)"), "bad");
     return false;
   }
+}
+// a 480x270 picture of the whole map (no editor markings), for the game's EXTRA MAPS page
+async function mapThumb() {
+  const TW = 480, TH = 270, W = cur.L[1], H = cur.L[2];
+  const k = Math.min(TW / W, TH / H);
+  const saved = { ...view };
+  const bg = cur.L[9].find(l => l[0] === "bg"), c = bg ? bg[4] : [57, 148, 247];
+  const out = el("canvas", { width: TW, height: TH });
+  const o = out.getContext("2d");
+  o.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`; o.fillRect(0, 0, TW, TH);
+  try {
+    view.z = k;  // drawInstance's line widths
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, TW, TH);
+    ctx.setTransform(k, 0, 0, k, (TW - W * k) / 2, (TH - H * k) / 2);
+    ctx.fillStyle = o.fillStyle; ctx.fillRect(0, 0, W, H);
+    for (const it of items) {
+      if (it.kind === "slope" || it.kind === "spawner" || (it.inst[5] || [])[0] === false) continue;  // not seen in the game
+      drawInstance(it);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    o.drawImage(canvas, 0, 0, TW, TH, 0, 0, TW, TH);
+  } finally {
+    Object.assign(view, saved);
+    draw();
+  }
+  return new Promise(r => out.toBlob(r, "image/png"));
 }
 async function test() {
   if (dirty && !(await save())) return;
@@ -2347,7 +2529,8 @@ async function newMap() {
   const names = mapNames();
   let n = 4;
   while (names.includes("map" + n)) n++;
-  const name = prompt("Name for the new map (like map4 or map_water):", "map" + n);
+  const name = prompt("Name for the new map: map then letters, numbers or _ (like map_parkour1).\n"
+    + "It shows up in the game under EXTRA MAPS on the choose map screen.", "map" + n);
   if (!name) return;
   if (dirty && !confirm("You have unsaved changes on this map. Throw them away?")) return;
   setStatus("Creating " + name + "…");
@@ -2357,7 +2540,7 @@ async function newMap() {
   await loadProject();
   fillMapSelect(name.trim());
   await openMap(name.trim());
-  setStatus(`Created ${name}. Draw some ground, then hit Test in game.`, "ok");
+  setStatus(`Created ${name}. Give it a Title (click empty space for map settings), draw some ground, then Save.`, "ok");
 }
 async function uploadBackground(file) {
   if (dirty && !(await save())) return;

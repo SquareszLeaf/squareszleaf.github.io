@@ -293,7 +293,14 @@ def save_map(payload):
 
 def save_extras(name, extras):
     os.makedirs(MAPS_DIR, exist_ok=True)
-    clean = {k: extras[k] for k in ("starts", "teleports", "fish") if k in extras and extras[k] is not None}
+    clean = {k: extras[k] for k in ("starts", "teleports", "fish", "title", "hidden")
+             if k in extras and extras[k] is not None}
+    if not isinstance(clean.get("title", ""), str) or len(clean.get("title", "")) > 40:
+        raise ValueError("the map's title must be text, 40 letters at most")
+    if not clean.get("title"):
+        clean.pop("title", None)
+    if not clean.get("hidden"):
+        clean.pop("hidden", None)
     with open(os.path.join(MAPS_DIR, name + ".json"), "w") as f:
         json.dump(clean, f, indent=1)
     names = sorted(n[:-5] for n in os.listdir(MAPS_DIR) if n.endswith(".json") and n != "index.json")

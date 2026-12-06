@@ -29,6 +29,16 @@ PORT = PORTS[0] if PORTS else 5501
 PAGE = "tools/map-editor.html" if "maps" in ARGS else "tools/sprite-editor.html"
 SAVE_PATH = re.compile(r"^images/[A-Za-z0-9_.-]+\.png$")
 DATA_LOCK = threading.Lock()
+# the server's own code: if it changes while the server runs (e.g. after a git pull), saving could
+# do the wrong thing, so the editors are told to restart it instead
+CODE = [os.path.abspath(__file__), os.path.abspath(map_tool.__file__)]
+CODE_MTIMES = [os.path.getmtime(p) for p in CODE]
+RESTART = ("the editor server is out of date (its code changed since it started). Restart it: "
+           "click its terminal, press Ctrl+C, then run  python3 tools/editor_server.py maps  again")
+
+
+def code_changed():
+    return any(os.path.getmtime(p) != t for p, t in zip(CODE, CODE_MTIMES))
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -50,8 +60,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         url = urlparse(self.path)
         query = parse_qs(url.query)
-        if url.path in ("/api/new-map", "/api/save-map", "/api/map-bg", "/api/asset"):
+        if url.path in ("/api/new-map", "/api/save-map", "/api/map-bg", "/api/asset", "/api/map-thumb"):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if code_changed():
+                return self.reply(409, {"error": RESTART})
             try:
                 with DATA_LOCK:
                     if url.path == "/api/new-map":
@@ -64,6 +76,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         reqs = req["pieces"] if "pieces" in req else [req]  # many pictures in one go
                         map_tool.asset_many([(r, base64.b64decode(r.pop("png")) if r.get("png") else None)
                                              for r in reqs])
+                    elif url.path == "/api/map-thumb":  # the map's picture on the EXTRA MAPS page
+                        name = query.get("layout", [""])[0]
+                        if not map_tool.NAME_RE.match(name) or not body.startswith(b"\x89PNG") or len(body) > 4_000_000:
+                            raise ValueError("bad map picture")
+                        with open(os.path.join(ROOT, "maps", name + ".png"), "wb") as f:
+                            f.write(body)
                     else:
                         map_tool.set_background(query.get("layout", [""])[0], body)
             except (ValueError, KeyError, TypeError, binascii.Error) as e:

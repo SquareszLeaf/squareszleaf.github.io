@@ -1,12 +1,14 @@
-"""Add the game-mode settings (crown mode, points, no tagbacks) to data.json.
+"""Add the game-mode settings (crown mode, points, no tagbacks, random map, 5 minute games) to data.json.
 
     python3 tools/add_game_modes.py
 
 Draws the new pictures, then:
-  - "choose map" screen: a taller settings window with 3 new rows (MODE: NORMAL/CROWN,
-    POINTS: ON/OFF, TAGBACKS: ON/OFF), their tap events and 3 new global variables
-    (gm_crown, gm_points, gm_notagback). Like BUFFS and TIME, they're kept until the page is
-    reloaded, so RESTART on the game-over screen keeps them.
+  - "choose map" screen: a taller settings window with 4 new rows (MODE: NORMAL/CROWN,
+    POINTS: ON/OFF, TAGBACKS: ON/OFF, MAP: SAME/RANDOM), their tap events and 4 new global variables
+    (gm_crown, gm_points, gm_notagback, gm_random). Like BUFFS and TIME, they're kept until the page is
+    reloaded, so RESTART on the game-over screen keeps them. MAP: RANDOM makes RESTART pick another map.
+  - a 4th TIME button, 300 (5 minutes). The game has no 300 in its compiled expressions, so its tap
+    event sets 180 and scripts/mods.js swaps in 300 (TIME_300_SID); mods.js also lights the button.
   - the "it" arrow gets a 2nd picture (a crown), the game-over "LOSE" label a 2nd one ("WIN")
   - every map gets a "points_text" (the points timers) and a "tagback_ring" object
   - the tag events lose their "target has no shield" check: scripts/mods.js decides who can
@@ -30,7 +32,11 @@ FONT = "/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf"
 WHITE, GREY = (255, 255, 255, 255), (137, 137, 137, 255)
 
 # global variables (SIDs are fixed so scripts/mods.js can find them)
-VARS = {"gm_crown": 418230571906311, "gm_points": 418230571906312, "gm_notagback": 418230571906313}
+VARS = {"gm_crown": 418230571906311, "gm_points": 418230571906312, "gm_notagback": 418230571906313,
+        "gm_random": 418230571906314}
+TIME_300_SID = 418230571906320  # the "timeset = 300" action (scripts/mods.js looks for it)
+TIME_180_TAP = 905318471125181  # the game's "tap 180 -> timeset = 180" event, copied for 300
+TIME_SHOW = (569134187895074, 855677093348457, 132424944005158)  # timeset = 60/120/180 -> light that button
 VAR_PROP_NAME = 159  # script name slot; reuses "buffs" (only matters to project scripts, and there are none)
 
 
@@ -61,6 +67,21 @@ def button(path, label, color):
     size = fit_size(label, 200 * S, 110 * S)
     text(d, (115.5 * S, 84 * S), label, size, color)
     img.resize((231, 156), Image.LANCZOS).save(os.path.join(ROOT, path))
+    return path
+
+
+def timer_button(p, path, s, color):
+    """A TIME button like 60/120/180: the 180 button's outline, with s in the same size of digits."""
+    S = 4
+    img = frame_image(p, "set_timer3").convert("RGBA").resize((231 * S, 156 * S), Image.LANCZOS)
+    ImageDraw.Draw(img).rounded_rectangle([13 * S, 13 * S, 217 * S, 142 * S], radius=18 * S, fill=(0, 0, 0, 0))
+    out = Image.new("RGBA", img.size, color)
+    out.putalpha(img.getchannel("A"))  # just the outline, in this colour
+    f = font(100 * S)
+    top, bottom = f.getbbox(s, anchor="ms")[1::2]
+    f = font(int(100 * S * 96 * S / (bottom - top)))  # digits 96 tall, like the game's
+    ImageDraw.Draw(out).text((115.5 * S, 125 * S), s, font=f, fill=color, anchor="ms", stroke_width=3 * S, stroke_fill=color)
+    out.resize((231, 156), Image.LANCZOS).save(os.path.join(ROOT, path))
     return path
 
 
@@ -210,23 +231,32 @@ def main():
     names = lambda: [t[0] for t in p[3]]  # noqa: E731
 
     # --- pictures
-    win_top, win_h = 100, 910  # the picture starts with the SETTINGS title; the pink box starts 138 lower
+    win_top, win_h = 100, 945  # the picture starts with the SETTINGS title; the pink box starts 138 lower
     pics = {
         "window": tall_window("images/settings_window_tall.png", win_h),
         "normal": button("images/set_normal.png", "NORMAL", WHITE),
         "normal_off": button("images/set_normal_off.png", "NORMAL", GREY),
         "crown": button("images/set_crown.png", "CROWN", WHITE),
         "crown_off": button("images/set_crown_off.png", "CROWN", GREY),
+        "same": button("images/set_map_same.png", "SAME", WHITE),
+        "same_off": button("images/set_map_same_off.png", "SAME", GREY),
+        "random": button("images/set_map_random.png", "RANDOM", WHITE),
+        "random_off": button("images/set_map_random_off.png", "RANDOM", GREY),
+        "t300": timer_button(p, "images/set_timer_300.png", "300", WHITE),
+        "t300_off": timer_button(p, "images/set_timer_300_off.png", "300", GREY),
         "crown_icon": crown("images/crown.png"),
         "win": win_label(p, "images/win_label.png"),
         "ring": ring("images/tagback_ring.png"),
     }
     labels = [label(f"images/set_label_{k}.png", s) for k, s in
-              [("mode", "MODE"), ("points", "POINTS"), ("tagbacks", "TAGBACKS")]]
+              [("mode", "MODE"), ("points", "POINTS"), ("tagbacks", "TAGBACKS"), ("map", "MAP")]]
 
     # --- object types
     set_frames(ensure_type(p, ids, "SETTINGS_button", "set_mode_normal"), [entry(pics["normal"]), entry(pics["normal_off"])])
     set_frames(ensure_type(p, ids, "SETTINGS_button", "set_mode_crown"), [entry(pics["crown"]), entry(pics["crown_off"])])
+    set_frames(ensure_type(p, ids, "SETTINGS_button", "set_map_same"), [entry(pics["same"]), entry(pics["same_off"])])
+    set_frames(ensure_type(p, ids, "SETTINGS_button", "set_map_random"), [entry(pics["random"]), entry(pics["random_off"])])
+    set_frames(ensure_type(p, ids, "set_timer3", "set_timer4"), [entry(pics["t300"]), entry(pics["t300_off"])])
     for name, src in [("set_points_on", "SETTINGS_button"), ("set_points_off", "SETTINGS_button2"),
                       ("set_tagback_on", "SETTINGS_button"), ("set_tagback_off", "SETTINGS_button2")]:
         ensure_type(p, ids, src, name)
@@ -270,28 +300,30 @@ def main():
             insts.insert(insts.index(find("close_btn")), i)
         return i
 
-    rows = [330, 430, 530, 630, 730]  # BUFFS, TIME, MODE, POINTS, NO TAGBACKS
+    rows = [315 + 92 * k for k in range(6)]  # BUFFS, TIME, MODE, POINTS, TAGBACKS, MAP
     left = 650                      # row titles start here
-    bw, bh = 140, 92                # ON/OFF-style buttons
-    bx = (1020, 1190)
+    bw, bh = 124, 82                # ON/OFF-style buttons
+    bx = (1028, 1188)
     place(find("settings_window"), 963, win_top + win_h / 2, 732, win_h)
     for frame, y in [(0, rows[0]), (1, rows[1])]:
         t = find("setting_image_txt", frame)
         place(t, left + t[0][3] / 2, y)
     place(find("SETTINGS_button"), bx[0], rows[0], bw, bh)
     place(find("SETTINGS_button2"), bx[1], rows[0], bw, bh)
-    for k, n in enumerate(["set_timer", "set_timer2", "set_timer3"]):
-        place(find(n), (bx[0] + bx[1]) / 2 + 118 * (k - 1), rows[1])
+    tw = 88  # 4 TIME buttons (60 120 180 300) between the row title and the right edge of the ON/OFF buttons
+    for k, n in enumerate(["set_timer", "set_timer2", "set_timer3", "set_timer4"]):
+        i = find(n) or ensure(n, 1, "set_timer3")
+        place(i, bx[1] + bw / 2 - tw / 2 - 97 * (3 - k), rows[1], tw, tw * 156 / 231)
     for k, (path, w) in enumerate(labels):
         lab = ensure("setting_label2", k, "setting_image_txt")
         lab[0][8], lab[0][9] = 0, 0.5
         place(lab, left, rows[2 + k], w * 76 / 76, 76)
     for row, (a, b) in zip(rows[2:], [("set_mode_normal", "set_mode_crown"), ("set_points_on", "set_points_off"),
-                                       ("set_tagback_on", "set_tagback_off")]):
+                                       ("set_tagback_on", "set_tagback_off"), ("set_map_same", "set_map_random")]):
         place(ensure(a, 0, "SETTINGS_button"), bx[0], row, bw, bh)
         place(ensure(b, 1, "SETTINGS_button2"), bx[1], row, bw, bh)
-    place(find("setting_image_txt", 2), 962, 810)
-    place(find("close_btn"), 963, 905)
+    place(find("setting_image_txt", 2), 962, rows[-1] + 75)
+    place(find("close_btn"), 963, rows[-1] + 165)
 
     # --- global variables + tap events (copies of the BUFFS ones)
     sheet = next(s for s in p[6] if s[0] == "level_select_logic")
@@ -304,7 +336,7 @@ def main():
     tap_on = next(e for e in walk(evs) if e[0] == 0 and e[4] == 894020679836780)    # tap ON -> buffs = 0
     show = next(e for e in walk(evs) if e[0] == 0 and e[4] == 557015765531526)      # buffs = 1 -> ON grey, OFF white
     mine = {ti[n] for n in ("set_mode_normal", "set_mode_crown", "set_points_on", "set_points_off",
-                            "set_tagback_on", "set_tagback_off")}
+                            "set_tagback_on", "set_tagback_off", "set_map_same", "set_map_random", "set_timer4")}
     def ours(e):
         params = e[0] == 0 and e[6] and e[6][0][-1]
         return bool(params) and (params in [[[4, t]] for t in mine] or params[0] in [[11, v] for v in VARS.values()])
@@ -313,9 +345,22 @@ def main():
     anchor = evs.index(next(e for e in evs if e[0] == 0 and e[4] == 132424944005158))  # after the TIME events
     new = []
     # (variable, button for 0, button for 1). TAGBACKS ON = tagbacks allowed (gm_notagback 0).
+    # TIME 300: a copy of the "tap 180" event; mods.js turns its 180 into 300
+    e = copy.deepcopy(next(e for e in evs if e[0] == 0 and e[4] == TIME_180_TAP))
+    e[6][0][-1] = [[4, ti["set_timer4"]]]
+    resid(e, ids)
+    e[7][0][3] = TIME_300_SID
+    new.append(e)
+    for show_sid in TIME_SHOW:  # 60/120/180 picked: 300 goes grey
+        se = next(e for e in evs if e[0] == 0 and e[4] == show_sid)
+        se[7] = [a for a in se[7] if a[0] != ti["set_timer4"]]
+        grey = copy.deepcopy(next(a for a in se[7] if a[6] == [[0, [0]]]))  # someone's "set frame 1"
+        grey[0], grey[3] = ti["set_timer4"], ids.sid()
+        se[7].append(grey)
     for var, a, b in [("gm_crown", "set_mode_normal", "set_mode_crown"),
                       ("gm_points", "set_points_off", "set_points_on"),
-                      ("gm_notagback", "set_tagback_on", "set_tagback_off")]:
+                      ("gm_notagback", "set_tagback_on", "set_tagback_off"),
+                      ("gm_random", "set_map_same", "set_map_random")]:
         sid = VARS[var]
         for btn, value in [(a, 0), (b, 1)]:  # tapping a button sets the variable
             e = copy.deepcopy(tap_on)

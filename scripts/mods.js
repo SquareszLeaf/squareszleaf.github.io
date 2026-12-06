@@ -16,6 +16,8 @@
 //  9. Game modes         - crown mode, points (time spent "it") and no tagbacks, from GAME SETTINGS
 // 10. Gates              - walls only the chasers (or only the runners) can run through
 // 11. Climb walls        - stick to them, slide down slowly, jump off them
+// 12. Settings extras    - a 300 second TIME option, and MAP: RANDOM (RESTART picks another map)
+// 13. Extra maps         - the EXTRA MAPS page: every map made in the map editor that isn't an island
 {
     const C3 = self.C3;
     const T = self.TagModTables;
@@ -187,9 +189,23 @@
         }
         const ret = origWait.call(this, seconds);
         const waits = runtime.GetEventSheetManager().scheduledWaits();
-        liveWaits.set(key, { wait: waits[waits.length - 1], buff });
+        liveWaits.set(key, { wait: waits[waits.length - 1], buff, inst });
         return ret;
     };
+
+    // The jump powerup's "back to normal" only runs if the player isn't playing the "star" animation,
+    // which is what the game plays while you fly between teleporters (and while you're stunned). So
+    // if its time ran out mid-teleport, you kept the high jump for the rest of the round. Once a
+    // powerup's timer has gone off, anything of it that's still applied is taken off here.
+    function tickBuffTimers() {
+        for (const [key, e] of liveWaits) {
+            if (!e.wait._shouldRelease && e.wait._event) continue;  // still counting down
+            liveWaits.delete(key);
+            const st = !e.inst.IsDestroyed() && playerStates.get(e.inst);
+            const stats = st && st.buffs.get(e.buff);
+            if (stats) for (const stat of [...stats.keys()]) clearBuff(st, e.buff, stat);
+        }
+    }
 
     // ---------------------------------------------------------------- 3. evil star
     // Looks like the real star (frame 10 reuses the star image) but every few seconds it flashes
@@ -575,7 +591,10 @@
 
     function startRound(runtime) {
         const layout = runtime.GetMainRunningLayout();
-        const extras = layout && mapExtras[layout.GetName()];
+        let extras = layout && mapExtras[layout.GetName()];
+        // an extra map has no teleporter spots built into the game: no list means no teleporters
+        if (layout && isExtraMap(layout.GetName()))
+            extras = Object.assign({}, extras, { teleports: (extras && extras.teleports) || [] });
         round = null;
         if (!extras) return;
         const teleports = extras.teleports;
@@ -1136,10 +1155,202 @@
         }
     }
 
+    // ---------------------------------------------------------------- 12. 5 minute games, random map
+    // Two more GAME SETTINGS options (buttons and events from tools/add_game_modes.py):
+    //  - TIME 300: the game's compiled expressions have no 300, so the new button's event sets 180
+    //    and this turns it into 300. The game's events only light up 60/120/180, so we light 300.
+    //  - MAP: RANDOM: RESTART on the game-over screen goes to a different map instead.
+    const TIME_300_SID = 418230571906320;     // the 300 button's "timeset = 180" action
+    const TIMESET_SID = 157923409007027;      // round length in seconds
+    const MAP_VAR_SID = 281957083457220;      // which map: 1..4 (the teleporter spots depend on it)
+    const RANDOM_MAP_SID = 418230571906314;   // gm_random: 1 = RESTART picks another map
+    const RESTART_SID = 116197217279885;      // the game-over screen's RESTART
+    const MAPS = [["map1", 1], ["map2", 2], ["map3", 3], ["map_water", 4]];
+
+    const settingsSetVar = SysActs.SetVar;
+    SysActs.SetVar = function (v, value) {
+        if (currentSID(this._runtime) === TIME_300_SID) value = 300;
+        return settingsSetVar.call(this, v, value);
+    };
+
+    const origRestart = SysActs.RestartLayout;
+    SysActs.RestartLayout = function () {
+        const runtime = this._runtime;
+        const lm = runtime.GetLayoutManager();
+        const cur = lm.GetMainRunningLayout().GetName();
+        if (!TEST_MAP && currentSID(runtime) === RESTART_SID && varValue(runtime, RANDOM_MAP_SID) === 1
+            && !isExtraMap(cur) && !runtime.IsLoading() && !lm.IsPendingChangeMainLayout()) {
+            const others = MAPS.filter(([name]) => name !== cur && lm.GetLayoutByName(name));
+            if (others.length) {
+                const [name, num] = others[Math.floor(Math.random() * others.length)];
+                eventVar(runtime, MAP_VAR_SID).SetValue(num);
+                lm.ChangeMainLayout(lm.GetLayoutByName(name));
+                runtime.GetEventSheetManager().ResetAllGroupsInitialActivation();  // like a restart does
+                return;
+            }
+        }
+        return origRestart.call(this);
+    };
+
+    function tickSettings(runtime) {
+        if (varValue(runtime, TIMESET_SID) !== 300) return;  // otherwise the game's events set the frames
+        for (const [name, f] of [["set_timer", 1], ["set_timer2", 1], ["set_timer3", 1], ["set_timer4", 0]]) {
+            const cls = runtime.GetObjectClassByName(name);
+            for (const i of cls ? cls.GetInstances() : []) {
+                const sdk = i.GetSdkInstance();
+                if (sdk._currentFrameIndex !== f) sdk._SetAnimFrame(f);
+            }
+        }
+    }
+
+    // The settings window is taller now (add_game_modes.py), so its CLOSE button sits over GAME
+    // SETTINGS / EXTRA MAPS, and taps reach objects on hidden layers too: one tap on GAME SETTINGS
+    // opened the window and then hit the hidden CLOSE button. So the window's layer only takes taps
+    // while it's showing and the screen under it only while it isn't, decided before each tick
+    // (not mid-tap, or the tap that opens the window would still reach CLOSE).
+    function tickSettingsTaps(runtime) {
+        const L = runtime.GetMainRunningLayout();
+        const win = L.GetLayerByName("settings"), under = L.GetLayerByName("Layer 1");
+        if (!win || !under) return;
+        const open = win.IsVisible();
+        if (win.IsInteractive() !== open) win.SetInteractive(open);
+        if (under.IsInteractive() === open) under.SetInteractive(!open);
+    }
+
+    // ---------------------------------------------------------------- 13. Extra maps
+    // The EXTRA MAPS button on the "choose map" screen (tools/add_extra_maps.py) opens a page listing
+    // every map that isn't one of the 4 islands: any layout called map... that the map editor made.
+    // maps/<map>.json can give it a "title" and "hidden": true (keeps it off the page); the map
+    // editor saves its picture as maps/<map>.png. Tapping one plays it. RESTART replays it (MAP:
+    // RANDOM only picks between the islands), and it has no teleporters unless the editor placed some.
+    const EXTRA_TAP_SID = 418230571906330;  // the button's "play click" action
+
+    function isExtraMap(name) {
+        return name.startsWith("map") && !MAPS.some(([n]) => n === name);
+    }
+
+    function extraMaps(runtime) {
+        return runtime.GetLayoutManager().GetAllLayouts().map(l => l.GetName())
+            .filter(n => isExtraMap(n) && !(mapExtras[n] && mapExtras[n].hidden))
+            .map(n => ({ name: n, title: (mapExtras[n] && mapExtras[n].title)
+                || n.replace(/^map_?/, "").replace(/_/g, " ").toUpperCase() || n }))
+            .sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
+    }
+
+    const origPlay = C3.Plugins.Audio.Acts.Play;
+    C3.Plugins.Audio.Acts.Play = function (...args) {
+        const runtime = this._runtime;
+        const r = origPlay.apply(this, args);
+        if (currentSID(runtime) === EXTRA_TAP_SID) {
+            try { extraPage.open(runtime); } catch (err) { console.error("[mods] extra maps error", err); }
+        }
+        return r;
+    };
+
+    const extraPage = (() => {
+        let el = null, rt = null;
+        const FONT = "'Arial Rounded MT Bold','Arial Rounded MT',ui-rounded,'Trebuchet MS',sans-serif";
+        const css = `
+#tagExtraMaps{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;
+  background:rgba(14,40,70,.72);font-family:${FONT};color:#fff;user-select:none;-webkit-user-select:none}
+#tagExtraMaps .panel{width:min(1100px,94vw);max-height:92vh;display:flex;flex-direction:column;
+  background:#3c8cc8;border:6px solid #fff;box-shadow:0 12px 0 rgba(0,0,0,.25)}
+#tagExtraMaps .top{display:flex;align-items:center;gap:16px;padding:16px 20px 12px}
+#tagExtraMaps h1{flex:1;margin:0;font-size:clamp(28px,5vmin,52px);letter-spacing:1px;text-align:center;
+  text-shadow:0 3px 0 rgba(0,0,0,.2)}
+#tagExtraMaps button{font:inherit;color:#fff;background:#3c8cc8;border:4px solid #fff;cursor:pointer}
+#tagExtraMaps .back{font-size:clamp(16px,2.6vmin,24px);padding:6px 16px;min-width:110px}
+#tagExtraMaps .back:hover{background:#2f77ad}
+#tagExtraMaps .spacer{min-width:110px}
+#tagExtraMaps .grid{overflow:auto;padding:4px 20px 24px;display:grid;gap:18px;
+  grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+#tagExtraMaps .card{padding:0;display:flex;flex-direction:column;text-align:center;transition:transform .1s}
+#tagExtraMaps .card:hover{transform:scale(1.04);background:#2f77ad}
+#tagExtraMaps .pic{aspect-ratio:16/9;background:#7fb6de center/cover no-repeat;display:flex;align-items:center;
+  justify-content:center;font-size:20px;color:#ffffffb0;border-bottom:4px solid #fff}
+#tagExtraMaps .name{padding:8px 6px 9px;font-size:clamp(16px,2.4vmin,22px);overflow-wrap:anywhere}
+#tagExtraMaps .empty{grid-column:1/-1;padding:40px 10px;text-align:center;font-size:20px;line-height:1.5}`;
+
+        function build() {
+            const style = document.createElement("style");
+            style.textContent = css;
+            document.head.appendChild(style);
+            el = document.createElement("div");
+            el.id = "tagExtraMaps";
+            el.innerHTML = '<div class="panel"><div class="top"><button class="back">BACK</button>'
+                + '<h1>EXTRA MAPS</h1><div class="spacer"></div></div><div class="grid"></div></div>';
+            el.querySelector(".back").onclick = () => { click(); close(); };
+            el.addEventListener("click", e => { if (e.target === el) close(); });  // click outside the panel
+            for (const type of ["pointerdown", "pointerup", "pointermove", "pointercancel", "mousedown", "mouseup",
+                "touchstart", "touchend", "wheel", "dblclick"])
+                el.addEventListener(type, e => e.stopPropagation());  // not for the "choose map" screen underneath
+            addEventListener("keydown", e => {
+                if (!isOpen()) return;
+                e.stopImmediatePropagation();
+                if (e.key === "Escape") { e.preventDefault(); close(); }
+            }, true);
+            addEventListener("keyup", e => { if (isOpen()) e.stopImmediatePropagation(); }, true);
+            document.body.appendChild(el);
+        }
+
+        function click() { try { if (rt) playSound(rt, "click"); } catch (err) { /* no sound is fine */ } }
+        function isOpen() { return !!el && el.style.display !== "none"; }
+        function close() { if (el) el.style.display = "none"; }
+
+        function open(runtime) {
+            rt = runtime;
+            if (!el) build();
+            const grid = el.querySelector(".grid");
+            grid.textContent = "";
+            const maps = extraMaps(runtime);
+            if (!maps.length) {
+                grid.innerHTML = '<div class="empty">No extra maps yet.<br>Make one with <b>New map…</b> in the map editor.</div>';
+            }
+            const v = Date.now();
+            for (const m of maps) {
+                const card = document.createElement("button");
+                card.className = "card";
+                const pic = document.createElement("div");
+                pic.className = "pic";
+                const img = new Image();
+                img.onload = () => { pic.style.backgroundImage = `url("${img.src}")`; pic.textContent = ""; };
+                img.src = `maps/${m.name}.png?v=${v}`;
+                pic.textContent = "no picture yet";
+                const name = document.createElement("div");
+                name.className = "name";
+                name.textContent = m.title;
+                card.append(pic, name);
+                card.onclick = () => play(m.name);
+                grid.appendChild(card);
+            }
+            el.style.display = "flex";
+        }
+
+        function play(name) {
+            const lm = rt.GetLayoutManager();
+            const layout = lm.GetLayoutByName(name);
+            if (!layout || rt.IsLoading() || lm.IsPendingChangeMainLayout()) return;
+            click();
+            close();
+            // the loading screen START shows
+            for (const n of ["TiledBackground", "loading_txt"]) {
+                const cls = rt.GetObjectClassByName(n);
+                for (const i of cls ? cls.GetInstances() : []) i.GetWorldInfo().SetVisible(true);
+            }
+            rt.UpdateRender();
+            lm.ChangeMainLayout(layout);
+        }
+
+        return { open, close };
+    })();
+
     // ---------------------------------------------------------------- per-tick hook
     let warned = false;
     function onPreTick(runtime) {
         const layout = runtime.GetMainRunningLayout();
+        if (layout && layout.GetName() === "level_select") {
+            try { tickSettings(runtime); tickSettingsTaps(runtime); } catch (err) { console.error("[mods] settings error", err); }
+        }
         if (!layout || !layout.GetName().startsWith("map")) {
             pendingSmoke.length = 0;
             cloneDust.clear();
@@ -1147,6 +1358,7 @@
         }
         try {
             const now = runtime.GetGameTime();
+            tickBuffTimers();
             tickEvil(runtime, now);
             tickClones(runtime, now);
             tickArrow(runtime);
@@ -1171,6 +1383,7 @@
             catch (err) { console.error("[mods] climb lean error", err); }
         });
         runtime.Dispatcher().addEventListener("afterlayoutstart", () => {
+            extraPage.close();
             try { startRound(runtime); } catch (err) { console.error("[mods] map setup error", err); }
             try { parkAway(runtime); } catch (err) { console.error("[mods] parking error", err); }
             try { startModes(runtime); } catch (err) { console.error("[mods] game mode error", err); }
