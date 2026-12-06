@@ -9,7 +9,8 @@
 //  3. Evil star          - rare "imposter" star that slows whoever grabs it (after a minute
 //                          untouched it turns into a real powerup)
 //  4. Better clones      - 4 clones that move randomly instead of in sync, plus more smoke
-//  5. Hidden "it" arrow  - the arrow over whoever is "it" fades out while they use clones or invisibility
+//  5. Hidden "it" arrow  - the arrow over whoever is "it" fades out while they use clones or invisibility,
+//                          and shield bubbles fade with an invisible player
 //  6. Custom maps        - fish platforms, teleporter pairs and start spots from the map editor
 //  7. Slope tilt fix     - players lean the short way onto slopes instead of doing a backflip
 //  8. Camera            - zooms out enough to keep every player on screen, and centres the map
@@ -557,6 +558,26 @@
         runtime.UpdateRender();
     }
 
+    // The shield bubble (shield1..4, one per player) is its own object that follows the player, so
+    // it stayed fully visible while they were invisible: it now fades with the player.
+    function playerOpacity(runtime, name) {
+        const cls = runtime.GetObjectClassByName(name);
+        const real = cls && cls.GetInstances().find(p => !p.IsDestroyed() && getVar(p, "isDecoy") === 0);
+        const skin = real && skinOf(runtime, real, name);
+        return skin ? skin.GetWorldInfo().GetOpacity() : 1;
+    }
+
+    function tickShieldFade(runtime) {
+        PLAYERS.forEach((name, i) => {
+            const cls = runtime.GetObjectClassByName("shield" + (i + 1));
+            const o = playerOpacity(runtime, name);
+            for (const sh of cls ? cls.GetInstances() : []) {
+                const wi = sh.GetWorldInfo();
+                if (wi.GetOpacity() !== o) { wi.SetOpacity(o); runtime.UpdateRender(); }
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- 6. custom maps
     // maps/<layout>.json (written by the map editor, tools/map-editor.html) adds what the game's
     // events don't know about:
@@ -1021,7 +1042,8 @@
             if (who) {
                 const pw = who.GetWorldInfo();
                 wi.SetXY(pw.GetX(), pw.GetY() - 8);
-                wi.SetOpacity(Math.min(1, (TAGBACK_TIME - age) / 0.25));  // fades out at the end
+                // fades out at the end, and fades with the player while they're invisible
+                wi.SetOpacity(Math.min(1, (TAGBACK_TIME - age) / 0.25) * playerOpacity(runtime, "p" + last.from));
             } else {
                 wi.SetXY(0, PARK_Y);
             }
@@ -1385,6 +1407,7 @@
             tickEvil(runtime, now);
             tickClones(runtime, now);
             tickArrow(runtime);
+            tickShieldFade(runtime);
             tickMap(runtime, now);
             tickModes(runtime);
             tickGates(runtime);
