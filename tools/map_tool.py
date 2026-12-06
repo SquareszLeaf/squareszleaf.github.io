@@ -396,12 +396,30 @@ def fix_instances(p):
 def asset(req, png_bytes=None):
     """One call for everything the editor does with imported pictures.
     req: {"action": "new" | "update" | "image", "name": ..., "mode"?: ..., "poly"?: [...]}"""
-    name = str(req.get("name", "")).strip().lower()
-    if not ASSET_NAME_RE.match(name):
-        raise ValueError("picture names are lowercase letters, numbers and _ (24 max)")
+    return asset_many([(req, png_bytes)])[0]
+
+
+def asset_many(reqs):
+    """Several asset() calls in one go (e.g. every piece cropped out of one picture), saved once.
+    reqs: [(req, png_bytes), ...]. Checks every name first, so a bad one changes nothing."""
+    names = [str(req.get("name", "")).strip().lower() for req, _ in reqs]
+    for name in names:
+        if not ASSET_NAME_RE.match(name):
+            raise ValueError("picture names are lowercase letters, numbers and _ (24 max): " + name)
+    if len(set(names)) != len(names):
+        raise ValueError("two pictures have the same name")
     raw = load()
     p = proj(raw)
     ids = Ids(p)
+    for (req, _), name in zip(reqs, names):
+        if req.get("action") == "new" and type_index(p, "asset_" + name) >= 0:
+            raise ValueError("there's already a picture called " + name)
+    out = [_asset_one(p, ids, req, png, name) for (req, png), name in zip(reqs, names)]
+    dump(raw)
+    return out
+
+
+def _asset_one(p, ids, req, png_bytes, name):
     action = req.get("action")
     if action == "new":
         if type_index(p, "asset_" + name) >= 0:
@@ -425,7 +443,6 @@ def asset(req, png_bytes=None):
             frame[11] = _check_poly(req["poly"])
         if "mode" in req:
             _set_asset_mode(p, ids, ti, req["mode"])
-    dump(raw)
     return "asset_" + name
 
 if __name__ == "__main__":

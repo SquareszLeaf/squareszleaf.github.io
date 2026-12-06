@@ -22,6 +22,9 @@ Opens the map editor at http://localhost:5501/tools/map-editor.html.
 - **Pictures**: import your own PNG/JPG. Each one becomes an object (`asset_<name>`, picture in `images/asset_<name>.png`) that players
   either bump into (**Solid**), stand on and jump up through (**Jump-through**), or walk through (**Walk-through**).
   The hitbox is traced from the picture's see-through edges; **Edit hitbox…** lets you drag its dots.
+  Importing opens a crop window: drag boxes on the picture and each box becomes its own picture (`name_1`, `name_2`, …),
+  so one sheet of rocks can become 30 pictures. **Find pieces** boxes every separate thing for you (it needs a see-through
+  or plain one-colour background; **Remove background** makes a plain one see-through). No boxes = the whole picture.
   Changing the collision mode or hitbox changes every copy of that picture on every map.
 - **Gate**: a striped wall only one side can run through. **Chasers** (orange, whoever is "it"; in crown mode everyone
   without the crown) or **Runners** (teal, everyone else). Pick who in the tool options or on a selected gate.

@@ -61,8 +61,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         map_tool.save_map(json.loads(body))
                     elif url.path == "/api/asset":
                         req = json.loads(body)
-                        png = base64.b64decode(req.pop("png")) if req.get("png") else None
-                        map_tool.asset(req, png)
+                        reqs = req["pieces"] if "pieces" in req else [req]  # many pictures in one go
+                        map_tool.asset_many([(r, base64.b64decode(r.pop("png")) if r.get("png") else None)
+                                             for r in reqs])
                     else:
                         map_tool.set_background(query.get("layout", [""])[0], body)
             except (ValueError, KeyError, TypeError, binascii.Error) as e:

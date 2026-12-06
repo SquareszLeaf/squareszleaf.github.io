@@ -62,6 +62,12 @@
   .modal h3 { margin: 0 0 4px; font-size: 16px; }
   .modal canvas { display: block; width: 100%; height: min(460px, 60vh); background: #0d0f13; border-radius: 8px; margin: 10px 0; cursor: crosshair; }
   .modal .row label { min-width: 0; }
+  #cropModal .box { width: min(1100px, 96vw); }
+  #cropModal canvas { height: min(620px, 66vh); }
+  #cropModal input[type=text] { width: 150px; }
+  .thumbs { display: grid; grid-template-columns: repeat(auto-fill, 48px); gap: 4px; max-height: 210px; overflow-y: auto; margin: 6px 0; }
+  .thumbs canvas { cursor: pointer; border: 2px solid transparent; }
+  .thumbs canvas.on { border-color: var(--accent, #7ad3ff); }
 </style>
 </head>
 <body>
@@ -114,6 +120,28 @@
 </div>
 <input type="file" id="bgFile" accept="image/*" hidden>
 <input type="file" id="assetFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+<div class="modal" id="cropModal" hidden>
+  <div class="box">
+    <h3 id="cropTitle">Import picture</h3>
+    <div class="hint" id="cropHint"></div>
+    <canvas id="cropCanvas"></canvas>
+    <div class="row">
+      <button id="cropFind" title="Put a box around every separate thing in the picture (needs a see-through or plain background)">Find pieces</button>
+      <button id="cropClear" title="Remove every box (imports the whole picture)">Clear boxes</button>
+      <label class="chk" id="cropBgWrap" title="Make the plain background colour around each piece see-through">
+        <input type="checkbox" id="cropBg" checked> Remove background</label>
+      <span class="spacer"></span>
+      <span id="cropNameWrap"><label>Name</label> <input type="text" id="cropName" spellcheck="false"></span>
+      <select id="cropMode"></select>
+    </div>
+    <div class="row">
+      <span class="hint" id="cropCount" style="margin:0"></span>
+      <span class="spacer"></span>
+      <button id="cropCancel">Cancel</button>
+      <button id="cropOk" class="primary">Import</button>
+    </div>
+  </div>
+</div>
 <div class="modal" id="hbModal" hidden>
   <div class="box">
     <h3 id="hbTitle">Hitbox</h3>
@@ -1345,7 +1373,7 @@ canvas.addEventListener("wheel", e => {
 
 // ============================================================ keyboard
 addEventListener("keydown", e => {
-  if (!cur || hb.ti >= 0) return;
+  if (!cur || hb.ti >= 0 || crop.open) return;
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== "checkbox";
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
@@ -1509,14 +1537,21 @@ function renderAssetOptions(opts) {
   opts.append(el("div", { className: "row" },
     el("button", { className: "primary", on: { click: () => { assetFileFor = null; $("#assetFile").click(); } } }, "Import picture…")));
   if (ti < 0) {
-    opts.append(el("p", { className: "hint" }, "Pick a PNG or JPG from your computer. PNGs with see-through parts work best."));
+    opts.append(el("p", { className: "hint" }, "Pick a PNG or JPG from your computer. PNGs with see-through parts work best. "
+      + "You can crop it, or cut lots of pictures out of one image (like a sheet of rocks)."));
     return;
   }
   const f = typeFrame(types[ti], "", 0);
-  opts.append(
-    el("div", { className: "row" }, el("label", {}, "Picture"),
-      el("select", { style: "flex:1", on: { change: e => { assetState.ti = +e.target.value; renderTools(); } } },
-        ...list.map(i => el("option", { value: i, selected: i === ti }, assetLabel(i))))),
+  const thumbs = el("div", { className: "thumbs" });
+  for (const i of list) {
+    const c = previewCanvas(typeFrame(types[i], "", 0), 44);
+    c.title = assetLabel(i);
+    if (i === ti) c.classList.add("on");
+    c.addEventListener("click", () => { assetState.ti = i; renderTools(); });
+    thumbs.append(c);
+  }
+  opts.append(thumbs,
+    el("div", { className: "row" }, el("b", {}, assetLabel(ti))),
     el("div", { className: "row" }, previewCanvas(f),
       el("div", {}, el("div", { className: "hint", style: "margin:0" }, `${f.w}×${f.h} px`),
         el("button", { style: "margin-top:4px", on: { click: () => { assetFileFor = assetLabel(ti); $("#assetFile").click(); } } }, "Replace picture…"))),
@@ -1536,16 +1571,6 @@ function renderAssetOptions(opts) {
 }
 
 let assetFileFor = null;  // null: import a new picture, else the name of the picture to replace
-async function pictureToPng(file, maxSide = 2048) {
-  const img = await createImageBitmap(file);
-  const k = Math.min(1, maxSide / img.width, maxSide / img.height);
-  const w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
-  const c = el("canvas", { width: w, height: h });
-  c.getContext("2d").drawImage(img, 0, 0, w, h);
-  const blob = await new Promise(r => c.toBlob(r, "image/png"));
-  const b64 = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(blob); });
-  return { b64, canvas: c, w, h, shrunk: k < 1 };
-}
 async function assetCall(req) {
   await post("/api/asset", JSON.stringify(req));
   bust = Date.now(); sheets.clear(); frameCache.clear();
@@ -1555,26 +1580,292 @@ async function assetCall(req) {
   renderTools(); renderProps(); redraw();
 }
 async function importAsset(file) {
-  const replacing = assetFileFor;
-  let name = replacing;
-  if (!name) {
-    const guess = file.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24) || "picture";
-    name = prompt("Name for this picture (lowercase letters, numbers, _):", guess);
-    if (!name) return;
-    name = name.trim().toLowerCase();
-    if (typeByName["asset_" + name]) return setStatus(`There's already a picture called ${name}. Pick it and use Replace picture… instead.`, "bad");
+  try { await openCrop(file, assetFileFor); }
+  catch (e) { setStatus("Couldn't open that picture: " + e.message, "bad"); }
+}
+
+// ---------------------------------------------------------------- crop window
+// Draw boxes on the picture (or let "Find pieces" do it); each box becomes its own picture.
+// Boxes are in the picture's pixels: {x, y, w, h}.
+const CROP_MAX_SIDE = 4096;  // bigger pictures get shrunk first
+const crop = { open: false, src: null, replacing: null, boxes: [], sel: -1, drag: null, fit: null, bg: null };
+async function openCrop(file, replacing) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, CROP_MAX_SIDE / bmp.width, CROP_MAX_SIDE / bmp.height);
+  const src = el("canvas", { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
+  src.getContext("2d", { willReadFrequently: true }).drawImage(bmp, 0, 0, src.width, src.height);
+  Object.assign(crop, { open: true, src, replacing, boxes: [], sel: -1, drag: null, bg: backgroundOf(src) });
+  const guess = file.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 20) || "picture";
+  $("#cropTitle").textContent = replacing ? `Replace picture: ${replacing}` : `Import picture: ${file.name}`;
+  $("#cropHint").textContent = "Drag on the picture to draw a box; every box becomes its own picture. Drag a box to move it, "
+    + "drag its edges to resize, right-click it (or Delete) to remove it. No boxes = the whole picture."
+    + (replacing ? " Replacing uses the selected box." : "");
+  $("#cropName").value = guess;
+  $("#cropNameWrap").hidden = $("#cropMode").hidden = !!replacing;
+  $("#cropMode").replaceChildren(...Object.entries(ASSET_MODES).map(([v, l]) => el("option", { value: v, selected: v === "solid" }, l)));
+  $("#cropBgWrap").style.display = !crop.bg || crop.bg.clear ? "none" : "";  // only for a plain coloured background
+  $("#cropModal").hidden = false;
+  cropDraw();
+  if (k < 1) setStatus(`Shrunk to ${src.width}×${src.height} to fit`, "warn");
+}
+function cropClose() { crop.open = false; crop.src = null; $("#cropModal").hidden = true; }
+
+// what's behind the pieces: see-through, or one plain colour in all 4 corners (null: can't tell)
+function backgroundOf(src) {
+  const x = src.getContext("2d", { willReadFrequently: true }), W = src.width, H = src.height;
+  const px = [[0, 0], [W - 1, 0], [0, H - 1], [W - 1, H - 1]].map(([i, j]) => x.getImageData(i, j, 1, 1).data);
+  if (px.some(p => p[3] < 24)) return { clear: true };
+  const [r, g, b] = px[0];
+  if (px.every(p => Math.abs(p[0] - r) + Math.abs(p[1] - g) + Math.abs(p[2] - b) < 40)) return { clear: false, rgb: [r, g, b] };
+  return null;
+}
+const isBg = (a, i, bg) => bg.clear ? a[i + 3] < 24
+  : a[i + 3] < 24 || Math.abs(a[i] - bg.rgb[0]) + Math.abs(a[i + 1] - bg.rgb[1]) + Math.abs(a[i + 2] - bg.rgb[2]) < 48;
+
+// a box around every separate blob of non-background pixels, in reading order
+function findPieces(src, bg) {
+  const S = Math.min(1, 2048 / Math.max(src.width, src.height));
+  const w = Math.max(1, Math.round(src.width * S)), h = Math.max(1, Math.round(src.height * S));
+  const c = el("canvas", { width: w, height: h }), x = c.getContext("2d", { willReadFrequently: true });
+  x.drawImage(src, 0, 0, w, h);
+  const a = x.getImageData(0, 0, w, h).data;
+  const seen = new Uint8Array(w * h), stack = new Int32Array(w * h);
+  let boxes = [];
+  for (let start = 0; start < w * h; start++) {
+    if (seen[start] || isBg(a, start * 4, bg)) continue;
+    let n = 0, top = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+    stack[top++] = start; seen[start] = 1;
+    while (top) {
+      const p = stack[--top], px = p % w, py = (p - px) / w;
+      n++;
+      if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const qx = px + dx, qy = py + dy;
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+        const q = qy * w + qx;
+        if (!seen[q] && !isBg(a, q * 4, bg)) { seen[q] = 1; stack[top++] = q; }
+      }
+    }
+    if (n >= 3) boxes.push({ x0, y0, x1: x1 + 1, y1: y1 + 1, n });
   }
-  setStatus("Importing picture…");
+  // glue specks and chips onto the piece they're touching (or nearly touching)
+  const GAP = 3;
+  for (let merged = true; merged;) {
+    merged = false;
+    for (let i = 0; i < boxes.length && !merged; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const A = boxes[i], B = boxes[j];
+      if (A.x0 - GAP < B.x1 && B.x0 - GAP < A.x1 && A.y0 - GAP < B.y1 && B.y0 - GAP < A.y1) {
+        boxes[i] = { x0: Math.min(A.x0, B.x0), y0: Math.min(A.y0, B.y0), x1: Math.max(A.x1, B.x1), y1: Math.max(A.y1, B.y1), n: A.n + B.n };
+        boxes.splice(j, 1); merged = true; break;
+      }
+    }
+  }
+  boxes = boxes.filter(b => b.n >= 30 && b.x1 - b.x0 >= 4 && b.y1 - b.y0 >= 4).map(b => {
+    const bx = Math.max(0, Math.floor(b.x0 / S) - 1), by = Math.max(0, Math.floor(b.y0 / S) - 1);
+    return { x: bx, y: by, w: Math.min(src.width, Math.ceil(b.x1 / S) + 1) - bx, h: Math.min(src.height, Math.ceil(b.y1 / S) + 1) - by };
+  });
+  // reading order: rows (pieces whose middles overlap vertically), left to right
+  boxes.sort((A, B) => A.y + A.h / 2 - (B.y + B.h / 2));
+  const rows = [];
+  for (const b of boxes) {
+    const row = rows.find(r => b.y + b.h / 2 > r.top && b.y + b.h / 2 < r.bottom);
+    if (row) row.items.push(b); else rows.push({ top: b.y, bottom: b.y + b.h, items: [b] });
+  }
+  return rows.flatMap(r => r.items.sort((A, B) => A.x - B.x));
+}
+
+function cropLayout() {
+  const c = $("#cropCanvas"), dpr = devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const pad = 14, k = Math.min((W - 2 * pad) / crop.src.width, (H - 2 * pad) / crop.src.height, 4);
+  crop.fit = { k, x: (W - crop.src.width * k) / 2, y: (H - crop.src.height * k) / 2, dpr };
+  return c;
+}
+const cropToScreen = b => [crop.fit.x + b.x * crop.fit.k, crop.fit.y + b.y * crop.fit.k, b.w * crop.fit.k, b.h * crop.fit.k];
+const cropFromScreen = (sx, sy) => [(sx - crop.fit.x) / crop.fit.k, (sy - crop.fit.y) / crop.fit.k];
+function cropDraw() {
+  if (!crop.open) return;
+  const c = cropLayout(), x = c.getContext("2d"), F = crop.fit, W = crop.src.width, H = crop.src.height;
+  x.setTransform(F.dpr, 0, 0, F.dpr, 0, 0);
+  x.clearRect(0, 0, c.width, c.height);
+  for (let i = 0; i < W * F.k; i += 12) for (let j = 0; j < H * F.k; j += 12) {  // checkerboard = see-through
+    x.fillStyle = ((i + j) / 12) % 2 ? "#ffffff14" : "#ffffff08";
+    x.fillRect(F.x + i, F.y + j, Math.min(12, W * F.k - i), Math.min(12, H * F.k - j));
+  }
+  x.imageSmoothingEnabled = F.k < 1;
+  x.drawImage(crop.src, F.x, F.y, W * F.k, H * F.k);
+  if (crop.boxes.length) {  // dim everything outside the boxes
+    x.save(); x.beginPath(); x.rect(F.x, F.y, W * F.k, H * F.k);
+    for (const b of crop.boxes) { const [bx, by, bw, bh] = cropToScreen(b); x.rect(bx + bw, by, -bw, bh); }
+    x.fillStyle = "#000a"; x.fill("evenodd"); x.restore();
+  }
+  x.font = "bold 12px system-ui, sans-serif";
+  crop.boxes.forEach((b, i) => {
+    const [bx, by, bw, bh] = cropToScreen(b), on = i === crop.sel;
+    x.strokeStyle = on ? "#ffd23f" : "#7ad3ff"; x.lineWidth = on ? 2 : 1.5; x.strokeRect(bx, by, bw, bh);
+    const label = String(i + 1), tw = x.measureText(label).width + 8;
+    x.fillStyle = on ? "#ffd23f" : "#7ad3ff"; x.fillRect(bx, by, tw, 15);
+    x.fillStyle = "#000"; x.fillText(label, bx + 4, by + 11.5);
+    if (on) for (const [hx, hy] of cropHandles(b)) { x.fillStyle = "#fff"; x.fillRect(hx - 4, hy - 4, 8, 8); x.strokeStyle = "#000"; x.lineWidth = 1; x.strokeRect(hx - 4, hy - 4, 8, 8); }
+  });
+  const n = crop.boxes.length;
+  $("#cropCount").textContent = crop.replacing ? (crop.sel >= 0 ? `Box ${crop.sel + 1}: ${crop.boxes[crop.sel].w}×${crop.boxes[crop.sel].h} px` : `Whole picture: ${W}×${H} px`)
+    : n > 1 ? `${n} pictures: ${cropNames(n).slice(0, 3).join(", ")}${n > 3 ? ", …" : ""}` : n === 1 ? `1 picture, ${crop.boxes[0].w}×${crop.boxes[0].h} px` : `Whole picture, ${W}×${H} px`;
+  $("#cropOk").textContent = crop.replacing ? "Replace" : n > 1 ? `Import ${n} pictures` : "Import";
+}
+function cropHandles(b) {  // [screen x, screen y, which edges it moves]
+  const [x, y, w, h] = cropToScreen(b);
+  return [[x, y, "lt"], [x + w / 2, y, "t"], [x + w, y, "rt"], [x + w, y + h / 2, "r"], [x + w, y + h, "rb"], [x + w / 2, y + h, "b"], [x, y + h, "lb"], [x, y + h / 2, "l"]];
+}
+function cropBoxAt(sx, sy) {
+  for (let i = crop.boxes.length - 1; i >= 0; i--) {
+    const [x, y, w, h] = cropToScreen(crop.boxes[i]);
+    if (sx >= x && sx <= x + w && sy >= y && sy <= y + h) return i;
+  }
+  return -1;
+}
+function cropNames(n) {  // name, or name_1, name_2... skipping names already taken
+  const base = ($("#cropName").value.trim().toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "picture").slice(0, 20);
+  if (n <= 1) return [base];
+  const out = [];
+  for (let i = 1; out.length < n; i++) if (!typeByName["asset_" + base + "_" + i]) out.push(base + "_" + i);
+  return out;
+}
+function cropFix(b) {  // whole pixels, inside the picture, at least 2 px
+  let x0 = Math.round(Math.min(b.x, b.x + b.w)), y0 = Math.round(Math.min(b.y, b.y + b.h));
+  let x1 = Math.round(Math.max(b.x, b.x + b.w)), y1 = Math.round(Math.max(b.y, b.y + b.h));
+  x0 = Math.max(0, Math.min(crop.src.width - 2, x0)); y0 = Math.max(0, Math.min(crop.src.height - 2, y0));
+  x1 = Math.max(x0 + 2, Math.min(crop.src.width, x1)); y1 = Math.max(y0 + 2, Math.min(crop.src.height, y1));
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+// one box cut out as its own canvas (background made see-through if asked)
+function cropPiece(b) {
+  const c = el("canvas", { width: b.w, height: b.h }), x = c.getContext("2d", { willReadFrequently: true });
+  x.drawImage(crop.src, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+  if (crop.bg && !crop.bg.clear && $("#cropBg").checked) {  // flood the plain background in from the edges
+    const img = x.getImageData(0, 0, b.w, b.h), a = img.data, W = b.w, H = b.h;
+    const seen = new Uint8Array(W * H), stack = [];
+    for (let i = 0; i < W; i++) stack.push(i, (H - 1) * W + i);
+    for (let j = 0; j < H; j++) stack.push(j * W, j * W + W - 1);
+    while (stack.length) {
+      const p = stack.pop();
+      if (seen[p] || !isBg(a, p * 4, crop.bg)) continue;
+      seen[p] = 1; a[p * 4 + 3] = 0;
+      const px = p % W;
+      if (px > 0) stack.push(p - 1); if (px < W - 1) stack.push(p + 1);
+      if (p >= W) stack.push(p - W); if (p < W * (H - 1)) stack.push(p + W);
+    }
+    x.putImageData(img, 0, 0);
+  }
+  const k = Math.min(1, 2048 / b.w, 2048 / b.h);
+  if (k >= 1) return c;
+  const s = el("canvas", { width: Math.round(b.w * k), height: Math.round(b.h * k) });
+  s.getContext("2d").drawImage(c, 0, 0, s.width, s.height);
+  return s;
+}
+async function canvasB64(c) {
+  const blob = await new Promise(r => c.toBlob(r, "image/png"));
+  return new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(blob); });
+}
+async function cropImport() {
+  const whole = { x: 0, y: 0, w: crop.src.width, h: crop.src.height };
+  const replacing = crop.replacing, mode = $("#cropMode").value;
+  const boxes = replacing ? [crop.boxes[crop.sel] || (crop.boxes.length === 1 ? crop.boxes[0] : whole)]
+    : crop.boxes.length ? crop.boxes.slice() : [whole];
+  const names = replacing ? [replacing] : cropNames(boxes.length);
+  if (!replacing && boxes.length === 1 && typeByName["asset_" + names[0]])
+    return setStatus(`There's already a picture called ${names[0]}. Pick another name, or pick it and use Replace picture… instead.`, "bad");
+  const pieces = boxes.map(cropPiece);
+  cropClose();
+  setStatus(boxes.length > 1 ? `Importing ${boxes.length} pictures…` : "Importing picture…");
   try {
-    const png = await pictureToPng(file);
-    const req = { action: replacing ? "image" : "new", name, png: png.b64 };
-    if (!replacing) { req.mode = "solid"; req.poly = autoHitbox(png.canvas, 0.5, 0.5); }
-    await assetCall(req);
-    assetState.ti = typeByName["asset_" + name].i;
+    const reqs = await Promise.all(pieces.map(async (c, i) => {
+      const req = { action: replacing ? "image" : "new", name: names[i], png: await canvasB64(c) };
+      if (!replacing) { req.mode = mode; req.poly = autoHitbox(c, 0.5, 0.5); }
+      return req;
+    }));
+    await assetCall({ pieces: reqs });
+    assetState.ti = typeByName["asset_" + names[0]].i;
     if (tool !== "asset") setTool("asset"); else renderTools();
-    setStatus((replacing ? `Replaced ${name}` : `Imported ${name}: solid, hitbox traced from the picture. Click the map to place it.`)
-      + (png.shrunk ? ` (shrunk to ${png.w}×${png.h})` : ""), "ok");
+    setStatus(replacing ? `Replaced ${replacing}`
+      : boxes.length > 1 ? `Imported ${boxes.length} pictures (${names[0]} … ${names[names.length - 1]}). Pick one on the left and click the map to place it.`
+      : `Imported ${names[0]}: ${ASSET_MODES[mode].toLowerCase()}. Click the map to place it.`, "ok");
   } catch (e) { setStatus("Import failed: " + e.message, "bad"); }
+}
+{
+  const c = $("#cropCanvas");
+  const pos = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  c.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || !crop.open) return;
+    const [sx, sy] = pos(e);
+    const b = crop.boxes[crop.sel];
+    const handle = b && cropHandles(b).find(([hx, hy]) => Math.abs(hx - sx) <= 6 && Math.abs(hy - sy) <= 6);
+    if (handle) crop.drag = { mode: handle[2], start: [sx, sy], orig: { ...b } };
+    else {
+      const i = cropBoxAt(sx, sy);
+      if (i >= 0) { crop.sel = i; crop.drag = { mode: "move", start: [sx, sy], orig: { ...crop.boxes[i] } }; }
+      else {
+        const [x, y] = cropFromScreen(sx, sy);
+        crop.boxes.push({ x, y, w: 0, h: 0 }); crop.sel = crop.boxes.length - 1;
+        crop.drag = { mode: "new", start: [sx, sy], orig: { x, y, w: 0, h: 0 } };
+      }
+    }
+    c.setPointerCapture(e.pointerId); cropDraw();
+  });
+  const dragTo = e => {
+    const d = crop.drag; if (!d) return;
+    const [sx, sy] = pos(e), k = crop.fit.k, dx = (sx - d.start[0]) / k, dy = (sy - d.start[1]) / k, o = d.orig;
+    let b = { ...o };
+    if (d.mode === "new") b = { x: o.x, y: o.y, w: dx, h: dy };
+    else if (d.mode === "move") {
+      b.x = Math.max(0, Math.min(crop.src.width - o.w, o.x + dx)); b.y = Math.max(0, Math.min(crop.src.height - o.h, o.y + dy));
+    } else {
+      if (d.mode.includes("l")) { b.x = o.x + dx; b.w = o.w - dx; }
+      if (d.mode.includes("r")) b.w = o.w + dx;
+      if (d.mode.includes("t")) { b.y = o.y + dy; b.h = o.h - dy; }
+      if (d.mode.includes("b")) b.h = o.h + dy;
+    }
+    crop.boxes[crop.sel] = d.mode === "new" ? b : cropFix(b);
+    cropDraw();
+  };
+  c.addEventListener("pointermove", dragTo);
+  c.addEventListener("pointerup", e => {
+    const d = crop.drag; if (!d) return;
+    dragTo(e);
+    crop.drag = null;
+    if (d.mode === "new") {
+      const [sx, sy] = pos(e);
+      if (Math.abs(sx - d.start[0]) < 5 && Math.abs(sy - d.start[1]) < 5) { crop.boxes.pop(); crop.sel = -1; }  // just a click
+      else crop.boxes[crop.sel] = cropFix(crop.boxes[crop.sel]);
+    }
+    cropDraw();
+  });
+  c.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    const i = cropBoxAt(...pos(e));
+    if (i >= 0) { crop.boxes.splice(i, 1); crop.sel = -1; cropDraw(); }
+  });
+  $("#cropFind").onclick = () => {
+    if (!crop.bg) return setStatus("Can't find pieces: the picture needs a see-through or plain one-colour background. Draw boxes instead.", "bad");
+    crop.boxes = findPieces(crop.src, crop.bg); crop.sel = -1; cropDraw();
+    setStatus(`Found ${crop.boxes.length} piece${crop.boxes.length === 1 ? "" : "s"}`, "ok");
+  };
+  $("#cropClear").onclick = () => { crop.boxes = []; crop.sel = -1; cropDraw(); };
+  $("#cropName").addEventListener("input", cropDraw);
+  $("#cropCancel").onclick = cropClose;
+  $("#cropOk").onclick = cropImport;
+  $("#cropModal").addEventListener("pointerdown", e => { if (e.target.id === "cropModal") cropClose(); });
+  addEventListener("keydown", e => {
+    if (!crop.open) return;
+    const typing = document.activeElement && document.activeElement.tagName === "INPUT" && document.activeElement.type === "text";
+    if (e.key === "Escape") { e.stopPropagation(); cropClose(); }
+    else if (e.key === "Enter") { e.preventDefault(); cropImport(); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && !typing && crop.sel >= 0) {
+      e.preventDefault(); crop.boxes.splice(crop.sel, 1); crop.sel = -1; cropDraw();
+    }
+  }, true);
+  addEventListener("resize", () => cropDraw());
 }
 async function setAssetMode(ti, mode) {
   try { await assetCall({ action: "update", name: assetLabel(ti), mode }); setStatus(`${assetLabel(ti)}: ${ASSET_MODES[mode]}`, "ok"); }
