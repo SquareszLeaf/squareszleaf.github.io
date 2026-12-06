@@ -661,6 +661,16 @@
         if (round.ticks++ < 3) placeStarts(runtime);  // in case the first tick's events moved them
         if (round.extras.teleports) {
             const t1 = runtime.GetObjectClassByName("teleport1"), t2 = runtime.GetObjectClassByName("teleport2");
+            // after each trip the game moves the teleporters by giving teleport1 a new "pos" (spot
+            // number): when it does, move ours to one of the map's other pairs
+            const first = t1 && t1.GetInstances()[0];
+            const pos = first ? getVar(first, "pos") : null;
+            if (round.pos === undefined) round.pos = pos;
+            else if (pos !== round.pos) {
+                round.pos = pos;
+                const others = round.extras.teleports.filter(p => p !== round.pair);
+                if (others.length) round.pair = others[Math.floor(Math.random() * others.length)];
+            }
             const a = round.pair ? round.pair.a : [-5000, PARK_Y], b = round.pair ? round.pair.b : [-5000, PARK_Y];
             for (const inst of (t1 ? t1.GetInstances() : [])) setPos(inst, a[0], a[1]);
             for (const inst of (t2 ? t2.GetInstances() : [])) setPos(inst, b[0], b[1]);
