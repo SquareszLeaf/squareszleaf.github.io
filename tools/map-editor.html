@@ -55,6 +55,13 @@
   #help { position: absolute; left: 10px; bottom: 8px; color: #fffc; font-size: 12.5px; pointer-events: none;
     background: #000b; padding: 4px 10px; border-radius: 6px; max-width: 70%; }
   #help:empty { display: none; }
+  #assetPreview { width: 64px; height: 64px; background: var(--panel2); border-radius: 8px; }
+  .modal { position: fixed; inset: 0; background: #000b; display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .modal[hidden] { display: none; }
+  .modal .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; width: min(760px, 94vw); }
+  .modal h3 { margin: 0 0 4px; font-size: 16px; }
+  .modal canvas { display: block; width: 100%; height: min(460px, 60vh); background: #0d0f13; border-radius: 8px; margin: 10px 0; cursor: crosshair; }
+  .modal .row label { min-width: 0; }
 </style>
 </head>
 <body>
@@ -88,7 +95,7 @@
       <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
       <button id="redo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
       <span class="sep"></span>
-      <button id="snapBtn" class="on" title="Snap to a 10px grid (G)">Snap</button>
+      <button id="snapBtn" class="on" title="Snap to a 10px grid (G). Edges always stick to other objects' edges; hold Alt (Option) while dragging to place freely">Snap</button>
       <button id="guideBtn" title="Show a real-size player at the mouse and how far they can jump (J)">Jump guide</button>
       <button id="screenBtn" title="Show how much of the map fits on one screen, at the mouse (K)">Screen size</button>
       <button id="playBtn" title="Preview the fish swimming (Space)">▶ Preview fish</button>
@@ -106,6 +113,22 @@
   </main>
 </div>
 <input type="file" id="bgFile" accept="image/*" hidden>
+<input type="file" id="assetFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+<div class="modal" id="hbModal" hidden>
+  <div class="box">
+    <h3 id="hbTitle">Hitbox</h3>
+    <div class="hint">Drag the dots to shape what players bump into. Click on a line to add a dot,
+      right-click (or double-click) a dot to remove it. Players only collide with the inside of the shape.</div>
+    <canvas id="hbCanvas"></canvas>
+    <div class="row">
+      <button id="hbAuto" title="Trace the picture's outline (ignores see-through parts)">Auto-fit to picture</button>
+      <button id="hbBox" title="The whole picture rectangle">Whole picture</button>
+      <span class="spacer"></span>
+      <button id="hbCancel">Cancel</button>
+      <button id="hbSave" class="primary">Save hitbox</button>
+    </div>
+  </div>
+</div>
 
 <script>
 "use strict";
@@ -126,7 +149,15 @@ const DEFAULT_SPAWN = [[2600, 1450], [2850, 1450], [3100, 1450], [3350, 1450]];
 const GRID = 10;
 const JUMP = { speed: 600, jump: 1000, gravity: 2000 };  // normal player movement (scripts/mods.js)
 const COLORS = { block: "#ff5d8f", jumpthru: "#ffcf7a", spawner: "#ffd84a", pad: "#4de0c0", fish: "#ff9a3c",
-  teleport: "#b46bff", decor: "#9aa0ad", path: "#ff9a3c" };
+  teleport: "#b46bff", decor: "#9aa0ad", path: "#ff9a3c", asset: "#7ad3ff", gate: "#ff7a50", climb: "#9b8cff" };
+// gates: walls only some players get through (tools/add_gates.py makes the two types, mods.js does the rest)
+const GATES = {
+  gate_chaser: { label: "Chasers", long: "Chasers: whoever is \"it\" (crown mode: everyone without the crown)", color: "#ff7a50" },
+  gate_runner: { label: "Runners", long: "Runners: everyone not \"it\" (crown mode: whoever has the crown)", color: "#3fe0d2" },
+};
+// imported pictures: what players do when they run into one
+const ASSET_MODES = { solid: "Solid (like ground)", jumpthru: "Jump-through (stand on top)", none: "Walk-through (decoration)" };
+const HITBOX_COLORS = { solid: "#ff5d8f", jumpthru: "#ffcf7a" };
 
 const TOOLS = [
   { id: "select", label: "Select", key: "V", color: "#e8eaf0",
@@ -145,6 +176,12 @@ const TOOLS = [
     help: "Click for teleporter A, then click again for B. Add several pairs and the game picks one each round." },
   { id: "decor", label: "Decor", key: "D", color: COLORS.decor,
     help: "Click to place the decoration picked below. <b>[</b> and <b>]</b> change a selected decoration's picture." },
+  { id: "gate", label: "Gate", key: "W", color: COLORS.gate,
+    help: "Drag to draw a wall that only some players can run through. Pick who below, or change it on a selected gate." },
+  { id: "climb", label: "Climb wall", key: "C", color: COLORS.climb,
+    help: "Drag to draw a wall players can stick to, slide down and jump off. Jump into its side to grab on." },
+  { id: "asset", label: "Pictures", key: "A", color: COLORS.asset,
+    help: "Import your own PNG/JPG below, pick how players collide with it, then click to place it. Resize with the corner handles." },
 ];
 
 // ============================================================ dom helpers
@@ -171,8 +208,11 @@ let nextUid = 1;
 
 function frameFrom(a) {
   return { url: a[0], ox: a[2], oy: a[3], w: a[4], h: a[5], rot: !!a[6],
-    originX: typeof a[8] === "number" ? a[8] : 0.5, originY: typeof a[9] === "number" ? a[9] : 0.5 };
+    originX: typeof a[8] === "number" ? a[8] : 0.5, originY: typeof a[9] === "number" ? a[9] : 0.5,
+    poly: Array.isArray(a[11]) && a[11].length >= 6 ? a[11] : null };
 }
+// collision mode of an imported picture's type, from its behaviours (same rule as tools/map_tool.py)
+function assetMode(t) { return t.behs.includes("Jumpthru") ? "jumpthru" : t.behs.includes("Solid") ? "solid" : "none"; }
 // decoration objects offered in the Decor tool even before any are placed on a map
 const DECOR_SETS = ["water_decor"];
 
@@ -182,6 +222,7 @@ async function loadProject() {
     i, name: t[0],
     anims: Array.isArray(t[7]) && t[7].length ? t[7].map(a => ({ name: a[0], frames: a[7].map(frameFrom) })) : null,
     tiled: Array.isArray(t[6]) && typeof t[6][0] === "string" ? frameFrom(t[6]) : null,
+    behs: (t[8] || []).map(b => b[0]),
   }));
   for (const k in typeByName) delete typeByName[k];
   for (const t of types) typeByName[t.name] = t;
@@ -194,7 +235,7 @@ async function loadProject() {
     }
     for (const inst of L[10]) maxUid = Math.max(maxUid, inst[2] + 1);
   }
-  nextUid = maxUid;
+  nextUid = Math.max(nextUid, maxUid);  // (reloading mid-edit must not reuse ids of unsaved objects)
 }
 const mapNames = () => P[5].map(L => L[0]).filter(n => /^map/.test(n));
 
@@ -256,10 +297,14 @@ function kindOf(name) {
   if (/^platform_.*_op$/.test(name)) return "jumpthru";
   if (/^platform_/.test(name)) return "block";
   if (/_bg$/.test(name)) return "bgimg";
+  if (/^asset_/.test(name)) return "asset";
+  if (name in GATES) return "gate";
+  if (name === "climb_wall") return "climb";
   return "decor";
 }
 
 async function openMap(name) {
+  tidyMarks = null;
   const L = JSON.parse(JSON.stringify(P[5].find(L => L[0] === name)));
   let extras = {};
   try {
@@ -378,6 +423,128 @@ function syncTop(block) {
 }
 const snap = v => (snapOn ? Math.round(v / GRID) * GRID : v);
 
+// ------------------------------------------------------------ smart snapping
+// While you drag, edges stick to the edges / corners / centres of other objects nearby on screen,
+// and sizes stick to sizes other objects of the same kind already use (so platforms keep the same
+// thickness). Then the grid. Hold Alt (Option) while dragging to place freely.
+const SNAP_PX = 7;                      // how close (in screen pixels) before something sticks
+const RIGHT = Math.PI / 2;
+const isAxis = a => Math.abs(angleDiff(a, Math.round(a / RIGHT) * RIGHT)) < 1e-3;  // 0, 90, 180 or 270 degrees
+let guides = [];                        // what we snapped to, drawn while dragging: {x} / {y} / {size, at}
+let freeDrag = false;                   // Alt held: no snapping at all
+function corners(inst) {
+  const g = geo(inst), b = box(g);
+  return [[b.l, b.t], [b.r, b.t], [b.r, b.b], [b.l, b.b]].map(([x, y]) => { const [rx, ry] = rot(x, y, g.a); return [g.x + rx, g.y + ry]; });
+}
+function aabb(inst) {
+  const c = corners(inst), xs = c.map(p => p[0]), ys = c.map(p => p[1]);
+  return { l: Math.min(...xs), r: Math.max(...xs), t: Math.min(...ys), b: Math.max(...ys) };
+}
+// x and y lines an item offers: its edges if it's straight, its corners if it's tilted (+ its centre,
+// which only lines up with other centres, and only when no edge is close: edges matter for collisions)
+function snapLines(inst) {
+  const b = aabb(inst), mid = { cx: [(b.l + b.r) / 2], cy: [(b.t + b.b) / 2] };
+  if (isAxis(inst[0][6])) return { x: [b.l, b.r], y: [b.t, b.b], ...mid };
+  const c = corners(inst);
+  return { x: c.map(p => p[0]), y: c.map(p => p[1]), ...mid };
+}
+const SNAP_SKIP = new Set(["bgimg", "slope"]);
+function snapTargets(exclude) {
+  const skip = new Set(exclude.filter(Boolean).map(i => i.inst));
+  const x = [], y = [], cx = [], cy = [];
+  for (const it of items) {
+    if (skip.has(it.inst) || SNAP_SKIP.has(it.kind) || hiddenLayers.has(it.layer)) continue;
+    const l = snapLines(it.inst);
+    x.push(...l.x); y.push(...l.y); cx.push(...l.cx); cy.push(...l.cy);
+  }
+  // the map's own edges too
+  x.push(0, cur.L[1]); y.push(0, cur.L[2]);
+  return { x, y, cx, cy };
+}
+// sizes (width / height) used by straight objects of this kind, for "same size" snapping
+function sizesOf(kind, exclude) {
+  const w = new Set(), h = new Set();
+  for (const it of items) {
+    if (it.kind !== kind || exclude.includes(it) || !isAxis(it.inst[0][6])) continue;
+    const b = aabb(it.inst);
+    w.add(Math.round((b.r - b.l) * 2) / 2); h.add(Math.round((b.b - b.t) * 2) / 2);
+  }
+  return { w: [...w], h: [...h] };
+}
+// best shift so one of `own` lands on one of `targets`, or null
+function bestShift(own, targets) {
+  const tol = SNAP_PX / view.z;
+  let best = null;
+  for (const o of own) for (const t of targets) {
+    const d = t - o;
+    if (Math.abs(d) <= tol && (best === null || Math.abs(d) < Math.abs(best.d))) best = { d, at: t };
+  }
+  return best;
+}
+// snap a single coordinate (drawing a new rectangle): other objects first, then the grid
+function snapCoord(v, axis, targets) {
+  if (freeDrag) return v;
+  const b = targets && bestShift([v], targets[axis]);
+  if (b) { guides.push({ [axis]: b.at }); return b.at; }
+  return snap(v);
+}
+// how far to shift an item that's being dragged (dx, dy = where the mouse wants it)
+function snapItemMove(it, dx, dy, targets) {
+  if (freeDrag) return [dx, dy];
+  const l = snapLines(it.inst);
+  const shifted = { x: l.x.map(v => v + dx), y: l.y.map(v => v + dy) };
+  const out = [dx, dy];
+  ["x", "y"].forEach((axis, k) => {
+    const d = axis === "x" ? dx : dy, mid = "c" + axis;
+    const b = bestShift(shifted[axis], targets[axis]) || bestShift(l[mid].map(v => v + d), targets[mid]);
+    if (b) { out[k] += b.d; guides.push({ [axis]: b.at }); }
+    else if (snapOn) {  // grid: put the left / top edge on the grid (not the middle, which can land half way)
+      const v = isAxis(it.inst[0][6]) ? shifted[axis][0] : (axis === "x" ? it.inst[0][0] + dx : it.inst[0][1] + dy);
+      out[k] += snap(v) - v;
+    }
+  });
+  return out;
+}
+// one edge of a straight object being resized. v = where the mouse puts that edge (world),
+// fixed = the opposite edge. Returns the snapped world position.
+function snapEdge(v, fixed, axis, targets, sizes) {
+  if (freeDrag) return v;
+  const b = bestShift([v], targets[axis]);
+  if (b) { guides.push({ [axis]: b.at }); return b.at; }
+  const sign = Math.sign(v - fixed) || 1, size = Math.abs(v - fixed);
+  const s = bestShift([size], sizes);
+  if (s) { guides.push({ size: s.at, axis }); return fixed + sign * s.at; }
+  return snap(v);
+}
+function drawGuides() {
+  if (!drag || !guides.length) return;
+  const x0 = view.x, y0 = view.y, x1 = x0 + canvas.clientWidth / view.z, y1 = y0 + canvas.clientHeight / view.z;
+  ctx.save();
+  ctx.strokeStyle = "#ff3df2"; ctx.lineWidth = px(1.5); ctx.setLineDash([px(5), px(4)]);
+  for (const g of guides) {
+    if ("x" in g) { ctx.beginPath(); ctx.moveTo(g.x, y0); ctx.lineTo(g.x, y1); ctx.stroke(); }
+    if ("y" in g) { ctx.beginPath(); ctx.moveTo(x0, g.y); ctx.lineTo(x1, g.y); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+// size readout next to the mouse while resizing / drawing
+function drawSizeLabel() {
+  let w, h;
+  if (drag && drag.mode === "draw") { w = Math.abs(drag.rect[2] - drag.rect[0]); h = Math.abs(drag.rect[3] - drag.rect[1]); }
+  else if (drag && drag.mode === "resize" && sel && sel.item) { const g = geo(sel.item.inst); w = Math.abs(g.w); h = Math.abs(g.h); }
+  else return;
+  const same = guides.filter(g => "size" in g).map(g => g.axis);
+  const fmt = v => String(Math.round(v * 10) / 10);
+  const text = `${fmt(w)}${same.includes("x") ? " (same)" : ""} × ${fmt(h)}${same.includes("y") ? " (same)" : ""}`;
+  ctx.save();
+  ctx.font = `600 ${px(12)}px system-ui`; ctx.textBaseline = "top";
+  const tw = ctx.measureText(text).width;
+  const x = mouse.wx + px(14), y = mouse.wy + px(14);
+  ctx.fillStyle = "#000c"; ctx.fillRect(x - px(5), y - px(3), tw + px(10), px(20));
+  ctx.fillStyle = same.length ? "#ff9cf8" : "#fff"; ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
 // The game leans players over while they touch an invisible slope marker ("naklon"): it sits
 // along the top of a sloped platform, 15px above it (measured from map1). Maps made in this
 // editor get one per sloped ground/platform automatically; map1-3 keep their hand-placed ones.
@@ -475,6 +642,20 @@ function drawInstance(it) {
     ctx.globalAlpha = 0.8; ctx.setLineDash([6 / view.z, 4 / view.z]);
     ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5 / view.z; ctx.strokeRect(lx, ly, aw, ah);
   }
+  if (it.kind === "asset" && showHitboxes) drawHitbox(t, pp, lx, ly, aw, ah);
+  if (it.kind === "gate") {
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    ctx.strokeStyle = GATES[t.name].color; ctx.lineWidth = px(2); ctx.strokeRect(lx, ly, aw, ah);
+    const fs = Math.min(px(13), aw * 0.8, ah * 0.8);
+    if (fs > px(6)) {
+      ctx.save(); ctx.translate(lx + aw / 2, ly + ah / 2); if (ah > aw * 1.5) ctx.rotate(-Math.PI / 2);
+      ctx.font = `700 ${fs}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.lineWidth = px(3); ctx.strokeStyle = "#000b"; ctx.fillStyle = "#fff";
+      const label = GATES[t.name].label + " only";
+      ctx.strokeText(label, 0, 0); ctx.fillText(label, 0, 0);
+      ctx.restore();
+    }
+  }
   if (it.kind === "jumpthru") {  // little arrows so it reads as "jump up through"
     ctx.globalAlpha = 0.9; ctx.strokeStyle = "#0008"; ctx.lineWidth = 2 / view.z; ctx.setLineDash([]);
     for (let x = lx + 30; x < lx + aw - 10; x += 60) {
@@ -485,6 +666,25 @@ function drawInstance(it) {
 }
 
 function px(n) { return n / view.z; }  // screen pixels -> world units
+let showHitboxes = true;
+function drawHitbox(t, pp, lx, ly, aw, ah) {
+  const mode = assetMode(t);
+  if (mode === "none") return;
+  const f = typeFrame(t, pp[1], pp[2] | 0);
+  const pts = hitboxPoints(f);
+  ctx.globalAlpha = 1; ctx.setLineDash(mode === "jumpthru" ? [px(8), px(5)] : []);
+  ctx.strokeStyle = HITBOX_COLORS[mode]; ctx.lineWidth = px(2); ctx.fillStyle = HITBOX_COLORS[mode] + "22";
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => { const X = lx + x * aw, Y = ly + y * ah; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+  ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
+}
+// a frame's hitbox as [[x, y], ...] in 0..1 of the picture (the game stores it relative to the origin)
+function hitboxPoints(f) {
+  if (!f.poly) return [[0, 0], [1, 0], [1, 1], [0, 1]];
+  const out = [];
+  for (let i = 0; i < f.poly.length; i += 2) out.push([f.poly[i] + f.originX, f.poly[i + 1] + f.originY]);
+  return out;
+}
 
 function marker(x, y, r, fill, label, stroke = "#000a") {
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -586,7 +786,7 @@ function draw() {
   // pending drag shapes
   if (drag && drag.mode === "draw") {
     const [x0, y0, x1, y1] = drag.rect;
-    ctx.fillStyle = (drag.tool === "jumpthru" ? COLORS.jumpthru : COLORS.block) + "66";
+    ctx.fillStyle = (drag.tool === "climb" ? COLORS.climb : drag.tool === "gate" ? GATES[gateWho].color : drag.tool === "jumpthru" ? COLORS.jumpthru : COLORS.block) + "66";
     ctx.strokeStyle = "#fff"; ctx.lineWidth = px(1.5);
     ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
     ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
@@ -594,6 +794,7 @@ function draw() {
 
   // selection
   if (sel && sel.t === "item") drawSelection(sel.item);
+  drawTidyMarks(); drawGuides(); drawSizeLabel();
 
   // screen size / jump guide at the mouse
   if (screenOn && mouse.in) drawScreenBox(mouse.wx, mouse.wy);
@@ -721,8 +922,8 @@ function restore(s) {
   if (bg && o.bg) bg[4] = o.bg;
   rebuild(); renderProps(); redraw(); markDirty();
 }
-function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); }
-function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); }
+function undo() { if (!undoStack.length) return; tidyMarks = null; redoStack.push(snapshot()); restore(undoStack.pop()); }
+function redo() { if (!redoStack.length) return; tidyMarks = null; undoStack.push(snapshot()); restore(redoStack.pop()); }
 function markDirty() {
   dirty = true;
   $("#undo").disabled = !undoStack.length; $("#redo").disabled = !redoStack.length;
@@ -883,8 +1084,11 @@ canvas.addEventListener("pointerdown", e => {
     redraw();
     return;
   }
-  if (tool === "block" || tool === "jumpthru") {
-    drag = { mode: "draw", tool, rect: [snap(wx), snap(wy), snap(wx), snap(wy)] };
+  if (tool === "block" || tool === "jumpthru" || tool === "gate" || tool === "climb") {
+    freeDrag = e.altKey; guides = [];
+    const targets = snapTargets([]);
+    const x = snapCoord(wx, "x", targets), y = snapCoord(wy, "y", targets);
+    drag = { mode: "draw", tool, rect: [x, y, x, y], targets };
     return;
   }
   if (tool === "spawner") {
@@ -927,6 +1131,20 @@ canvas.addEventListener("pointerdown", e => {
     });
     pendingTp = null;
     renderProps();
+    return;
+  }
+  if (tool === "asset") {
+    const ti = assetState.ti;
+    if (ti < 0) return setStatus("Import a picture first (Import picture… on the left)", "warn");
+    change(() => {
+      const f = typeFrame(types[ti], "", 0);
+      const inst = newInstance(ti, snap(wx), snap(wy), f.w * assetState.scale, f.h * assetState.scale, "asset");
+      inst[3] = []; inst[4] = [];  // (the server fills in the collision settings when you save)
+      inst[5] = [true, types[ti].anims[0].name, 0, true];
+      inst[0][7] = [1, 1, 1, 1]; inst[0][8] = f.originX; inst[0][9] = f.originY;
+      addToLayer(assetState.layer, inst); rebuild();
+      sel = { t: "item", item: items.find(i => i.inst === inst) };
+    });
     return;
   }
   if (tool === "decor") {
@@ -972,13 +1190,21 @@ canvas.addEventListener("pointermove", e => {
     view.x = drag.vx - (sx - drag.sx) / view.z; view.y = drag.vy - (sy - drag.sy) / view.z;
     redraw(); return;
   }
-  if (drag.mode === "draw") { drag.rect[2] = snap(wx); drag.rect[3] = snap(wy); redraw(); return; }
+  freeDrag = e.altKey; guides = [];
+  if (drag.mode === "draw") { drag.rect[2] = snapCoord(wx, "x", drag.targets); drag.rect[3] = snapCoord(wy, "y", drag.targets); redraw(); return; }
   if (drag.mode === "move") {
-    // move so the object's position lands on a grid point
     if (!drag.start) drag.start = { ax: anchorOf(sel)[0], ay: anchorOf(sel)[1] };
-    const nx = snap(drag.start.ax + (wx - drag.wx)), ny = snap(drag.start.ay + (wy - drag.wy));
     const [cx, cy] = anchorOf(sel);
-    moveSel(nx - cx, ny - cy);
+    if (sel.t === "item") {
+      // line its edges up with nearby objects, else put its left/top edge on the grid
+      const it = sel.item;
+      if (!drag.targets) drag.targets = snapTargets([it, it.top, it.parent, it.slope]);
+      const [dx, dy] = snapItemMove(it, drag.start.ax + (wx - drag.wx) - cx, drag.start.ay + (wy - drag.wy) - cy, drag.targets);
+      moveSel(dx, dy);
+    } else {
+      const nx = drag.start.ax + (wx - drag.wx), ny = drag.start.ay + (wy - drag.wy);
+      moveSel((freeDrag ? nx : snap(nx)) - cx, (freeDrag ? ny : snap(ny)) - cy);
+    }
     renderPropsLight(); redraw(); return;
   }
   if (drag.mode === "rotate") {
@@ -993,9 +1219,24 @@ canvas.addEventListener("pointermove", e => {
   if (drag.mode === "resize") {
     const g0 = drag.g0, b0 = drag.b0;
     let [lx, ly] = toLocal(g0, wx, wy);
-    if (snapOn && Math.abs(g0.a) < 1e-6) { lx = snap(g0.x + lx) - g0.x; ly = snap(g0.y + ly) - g0.y; }
     let { l, t, r: rr, b } = b0;
     const hk = drag.handle;
+    const straight = Math.abs(angleDiff(g0.a, 0)) < 1e-3;
+    if (straight && !freeDrag) {
+      // the dragged edges stick to other objects' edges, then to sizes this kind already uses, then the grid
+      const it = sel.item;
+      if (!drag.targets) { drag.targets = snapTargets([it, it.top, it.parent, it.slope]); drag.sizes = sizesOf(it.kind, [it]); }
+      if (hk.includes("w")) lx = snapEdge(g0.x + lx, g0.x + rr, "x", drag.targets, drag.sizes.w) - g0.x;
+      if (hk.includes("e")) lx = snapEdge(g0.x + lx, g0.x + l, "x", drag.targets, drag.sizes.w) - g0.x;
+      if (hk.includes("n")) ly = snapEdge(g0.y + ly, g0.y + b, "y", drag.targets, drag.sizes.h) - g0.y;
+      if (hk.includes("s")) ly = snapEdge(g0.y + ly, g0.y + t, "y", drag.targets, drag.sizes.h) - g0.y;
+    } else if (snapOn && !freeDrag) {
+      // tilted: keep the length / thickness in whole grid steps
+      if (hk.includes("w")) lx = rr - Math.max(GRID, Math.round((rr - lx) / GRID) * GRID);
+      if (hk.includes("e")) lx = l + Math.max(GRID, Math.round((lx - l) / GRID) * GRID);
+      if (hk.includes("n")) ly = b - Math.max(GRID, Math.round((b - ly) / GRID) * GRID);
+      if (hk.includes("s")) ly = t + Math.max(GRID, Math.round((ly - t) / GRID) * GRID);
+    }
     if (hk.includes("w")) l = Math.min(lx, rr - 4);
     if (hk.includes("e")) rr = Math.max(lx, l + 4);
     if (hk.includes("n")) t = Math.min(ly, b - 4);
@@ -1035,7 +1276,7 @@ function moveSel(dx, dy) {
 canvas.addEventListener("pointerup", () => {
   if (!drag) return;
   const d = drag;
-  drag = null;
+  drag = null; guides = [];
   if (d.mode === "draw") {
     let [x0, y0, x1, y1] = d.rect;
     if (Math.abs(x1 - x0) < 8 || Math.abs(y1 - y0) < 8) {  // just a click: default size
@@ -1043,6 +1284,8 @@ canvas.addEventListener("pointerup", () => {
       x0 = x0 - w / 2; x1 = x0 + w; y1 = y0 + h;
     }
     const x = Math.min(x0, x1), y = Math.min(y0, y1), w = Math.abs(x1 - x0), h = Math.abs(y1 - y0);
+    if (d.tool === "gate") return addGate(x, y, w, h);
+    if (d.tool === "climb") return addTiledWall("climb_wall", [[true, ""]], x, y, w, h);
     const ti = d.tool === "jumpthru" ? cur.types.op : cur.types.block;
     change(() => {
       const inst = newInstance(ti, x + w / 2, y + h / 2, w, h, d.tool === "jumpthru" ? "jumpthru" : "block");
@@ -1056,6 +1299,30 @@ canvas.addEventListener("pointerup", () => {
   }
   if (d.mode !== "pan") { endChange(); renderProps(); redraw(); }
 });
+
+function addGate(x, y, w, h) {
+  addTiledWall(gateWho, [[true, gateWho === "gate_chaser" ? "chaserpass" : "runnerpass"]], x, y, w, h);
+}
+// gates and climb walls: solid tiled pictures drawn like ground
+function addTiledWall(typeName, behProps, x, y, w, h) {
+  if (w < 8 || h < 8) { w = typeName === "climb_wall" ? 60 : 40; h = typeName === "climb_wall" ? 500 : 300; x -= w / 2; }  // just a click
+  change(() => {
+    const ti = typeByName[typeName].i;
+    const inst = newInstance(ti, x + w / 2, y + h / 2, w, h, "gate");
+    inst[0][7] = [1, 1, 1, 1]; inst[0][8] = 0.5; inst[0][9] = 0.5;
+    inst[3] = []; inst[4] = behProps;
+    inst[5] = [true, 0, 1, 1, 0, 0, 1, 1, 0, false, 1, 1, 1, 0.1, 0.1];  // tiled picture at full size
+    addToLayer("game2", inst); rebuild();
+    sel = { t: "item", item: items.find(i => i.inst === inst) };
+  });
+}
+function setGateWho(it, name) {
+  change(() => {
+    it.inst[1] = typeByName[name].i;
+    it.inst[4] = [[true, name === "gate_chaser" ? "chaserpass" : "runnerpass"]];
+    rebuild();
+  });
+}
 
 canvas.addEventListener("wheel", e => {
   e.preventDefault();
@@ -1078,7 +1345,7 @@ canvas.addEventListener("wheel", e => {
 
 // ============================================================ keyboard
 addEventListener("keydown", e => {
-  if (!cur) return;
+  if (!cur || hb.ti >= 0) return;
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.type !== "checkbox";
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
@@ -1151,10 +1418,12 @@ function setTool(id) {
 function renderTools() {
   const box = $("#tools");
   box.replaceChildren(...TOOLS.map(t => {
-    const disabled = (t.id === "jumpthru" && cur && cur.types.op < 0) || (t.id === "fish" && cur && cur.types.fish < 0);
+    const disabled = (t.id === "jumpthru" && cur && cur.types.op < 0) || (t.id === "fish" && cur && cur.types.fish < 0)
+      || (t.id === "gate" && !typeByName.gate_chaser) || (t.id === "climb" && !typeByName.climb_wall);
     return el("button", {
       className: tool === t.id ? "on" : "", disabled,
-      title: disabled ? (t.id === "fish" ? "Fish come with new maps (New map…)" : "This map has no jump-through platform picture. New maps do.") : t.help.replace(/<[^>]+>/g, ""),
+      title: disabled ? (t.id === "fish" ? "Fish come with new maps (New map…)" : t.id === "gate" ? "Run python3 tools/add_gates.py first" : t.id === "climb" ? "Run python3 tools/add_climb_wall.py first"
+        : "This map has no jump-through platform picture. New maps do.") : t.help.replace(/<[^>]+>/g, ""),
       on: { click: () => setTool(t.id) },
     }, el("span", { className: "swatch", style: `background:${t.color}` }), t.label, el("kbd", {}, t.key));
   }));
@@ -1165,6 +1434,14 @@ function renderTools() {
       el("label", { className: "chk" }, el("input", { type: "checkbox", id: "withTop", checked: true }), "Grass top on new ground")));
   }
   if (tool === "decor") renderDecorOptions(opts);
+  if (tool === "asset") renderAssetOptions(opts);
+  if (tool === "gate") opts.append(el("div", { className: "row" }, el("label", {}, "Who"), gateSelect(gateWho, v => { gateWho = v; })),
+    el("p", { className: "hint" }, GATES[gateWho].long + " can run through it. Everyone else bumps into it like ground."));
+}
+let gateWho = "gate_chaser";
+function gateSelect(value, onPick) {
+  return el("select", { on: { change: e => { onPick(e.target.value); renderTools(); renderProps(); } } },
+    ...Object.entries(GATES).map(([k, g]) => el("option", { value: k, selected: k === value }, g.label + " go through")));
 }
 
 // decoration picker
@@ -1210,12 +1487,239 @@ function renderDecorOptions(opts) {
   ].filter(Boolean));
 }
 
+// ============================================================ imported pictures
+let assetState = { ti: -1, layer: "game2", scale: 1 };
+const assetTypes = () => types.filter(t => /^asset_/.test(t.name)).map(t => t.i).sort((a, b) => types[a].name.localeCompare(types[b].name));
+const assetLabel = ti => types[ti].name.replace(/^asset_/, "");
+function previewCanvas(f, size = 64) {
+  const prev = el("canvas", { width: size, height: size, style: `width:${size}px;height:${size}px;background:var(--panel2);border-radius:8px` });
+  const c = f && frameCanvas(f);
+  if (c) { const k = Math.min((size - 4) / c.width, (size - 4) / c.height); prev.getContext("2d").drawImage(c, size / 2 - c.width * k / 2, size / 2 - c.height * k / 2, c.width * k, c.height * k); }
+  else setTimeout(() => renderTools(), 300);
+  return prev;
+}
+function modeSelect(ti, after) {
+  return el("select", { on: { change: e => setAssetMode(ti, e.target.value).then(after) } },
+    ...Object.entries(ASSET_MODES).map(([k, v]) => el("option", { value: k, selected: k === assetMode(types[ti]) }, v)));
+}
+function renderAssetOptions(opts) {
+  const list = assetTypes();
+  if (!list.includes(assetState.ti)) assetState.ti = list.length ? list[0] : -1;
+  const ti = assetState.ti;
+  opts.append(el("div", { className: "row" },
+    el("button", { className: "primary", on: { click: () => { assetFileFor = null; $("#assetFile").click(); } } }, "Import picture…")));
+  if (ti < 0) {
+    opts.append(el("p", { className: "hint" }, "Pick a PNG or JPG from your computer. PNGs with see-through parts work best."));
+    return;
+  }
+  const f = typeFrame(types[ti], "", 0);
+  opts.append(
+    el("div", { className: "row" }, el("label", {}, "Picture"),
+      el("select", { style: "flex:1", on: { change: e => { assetState.ti = +e.target.value; renderTools(); } } },
+        ...list.map(i => el("option", { value: i, selected: i === ti }, assetLabel(i))))),
+    el("div", { className: "row" }, previewCanvas(f),
+      el("div", {}, el("div", { className: "hint", style: "margin:0" }, `${f.w}×${f.h} px`),
+        el("button", { style: "margin-top:4px", on: { click: () => { assetFileFor = assetLabel(ti); $("#assetFile").click(); } } }, "Replace picture…"))),
+    el("div", { className: "row" }, el("label", {}, "Players"), modeSelect(ti, renderTools)),
+    el("div", { className: "row" },
+      el("button", { disabled: assetMode(types[ti]) === "none", title: "Shape what players bump into", on: { click: () => openHitbox(ti) } }, "Edit hitbox…"),
+      el("label", { className: "chk" }, el("input", { type: "checkbox", checked: showHitboxes,
+        on: { change: e => { showHitboxes = e.target.checked; redraw(); } } }), "Show hitboxes")),
+    el("div", { className: "row" }, el("label", {}, "Size"),
+      el("select", { on: { change: e => { assetState.scale = +e.target.value; } } },
+        ...[0.25, 0.5, 1, 2].map(k => el("option", { value: k, selected: k === assetState.scale }, k * 100 + "%")))),
+    el("div", { className: "row" }, el("label", {}, "Layer"),
+      el("select", { on: { change: e => { assetState.layer = e.target.value; } } },
+        ...[["bg2", "bg2 (far behind)"], ["game", "game (behind players)"], ["game2", "game2 (with the ground)"]]
+          .map(([v, l]) => el("option", { value: v, selected: v === assetState.layer }, l)))),
+    el("p", { className: "hint" }, "Changing how players collide changes every copy of this picture, on every map."));
+}
+
+let assetFileFor = null;  // null: import a new picture, else the name of the picture to replace
+async function pictureToPng(file, maxSide = 2048) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, maxSide / img.width, maxSide / img.height);
+  const w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+  const c = el("canvas", { width: w, height: h });
+  c.getContext("2d").drawImage(img, 0, 0, w, h);
+  const blob = await new Promise(r => c.toBlob(r, "image/png"));
+  const b64 = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result.split(",")[1]); fr.readAsDataURL(blob); });
+  return { b64, canvas: c, w, h, shrunk: k < 1 };
+}
+async function assetCall(req) {
+  await post("/api/asset", JSON.stringify(req));
+  bust = Date.now(); sheets.clear(); frameCache.clear();
+  await loadProject();
+  rebuild();
+  if (sel && sel.t === "item") { const item = items.find(i => i.inst === sel.item.inst); sel = item ? { t: "item", item } : null; }
+  renderTools(); renderProps(); redraw();
+}
+async function importAsset(file) {
+  const replacing = assetFileFor;
+  let name = replacing;
+  if (!name) {
+    const guess = file.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24) || "picture";
+    name = prompt("Name for this picture (lowercase letters, numbers, _):", guess);
+    if (!name) return;
+    name = name.trim().toLowerCase();
+    if (typeByName["asset_" + name]) return setStatus(`There's already a picture called ${name}. Pick it and use Replace picture… instead.`, "bad");
+  }
+  setStatus("Importing picture…");
+  try {
+    const png = await pictureToPng(file);
+    const req = { action: replacing ? "image" : "new", name, png: png.b64 };
+    if (!replacing) { req.mode = "solid"; req.poly = autoHitbox(png.canvas, 0.5, 0.5); }
+    await assetCall(req);
+    assetState.ti = typeByName["asset_" + name].i;
+    if (tool !== "asset") setTool("asset"); else renderTools();
+    setStatus((replacing ? `Replaced ${name}` : `Imported ${name}: solid, hitbox traced from the picture. Click the map to place it.`)
+      + (png.shrunk ? ` (shrunk to ${png.w}×${png.h})` : ""), "ok");
+  } catch (e) { setStatus("Import failed: " + e.message, "bad"); }
+}
+async function setAssetMode(ti, mode) {
+  try { await assetCall({ action: "update", name: assetLabel(ti), mode }); setStatus(`${assetLabel(ti)}: ${ASSET_MODES[mode]}`, "ok"); }
+  catch (e) { setStatus("Couldn't change it: " + e.message, "bad"); }
+}
+
+// trace the outline of the picture's non-transparent pixels: a top edge and a bottom edge, simplified.
+// returns the game's hitbox format: [x0, y0, x1, y1, ...] relative to the origin, in fractions of the picture
+function autoHitbox(src, ox, oy) {
+  const S = Math.min(1, 160 / Math.max(src.width, src.height));
+  const w = Math.max(2, Math.round(src.width * S)), h = Math.max(2, Math.round(src.height * S));
+  const c = el("canvas", { width: w, height: h }), x = c.getContext("2d", { willReadFrequently: true });
+  x.drawImage(src, 0, 0, w, h);
+  const a = x.getImageData(0, 0, w, h).data;
+  const top = [], bot = [];
+  for (let i = 0; i < w; i++) {
+    let t = -1, b = -1;
+    for (let j = 0; j < h; j++) if (a[(j * w + i) * 4 + 3] > 60) { if (t < 0) t = j; b = j; }
+    if (t >= 0) { top.push([i, t], [i + 1, t]); bot.push([i + 1, b + 1], [i, b + 1]); }
+  }
+  if (top.length < 2) return null;  // nothing solid: use the whole picture
+  bot.reverse();
+  let eps = 1.2, pts;
+  do {
+    pts = [...simplify(top, eps), ...simplify(bot, eps)]
+      .filter((p, i, all) => { const q = all[(i + all.length - 1) % all.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1.5; });
+    eps *= 1.4;
+  } while (pts.length > 40);
+  const out = [];
+  for (const [px_, py_] of pts) out.push(px_ / w - ox, py_ / h - oy);
+  return out;
+}
+function simplify(pts, eps) {  // Ramer-Douglas-Peucker
+  if (pts.length < 3) return pts.slice();
+  const [ax, ay] = pts[0], [bx, by] = pts[pts.length - 1];
+  const L = Math.hypot(bx - ax, by - ay) || 1;
+  let far = 0, at = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const d = Math.abs((bx - ax) * (ay - pts[i][1]) - (ax - pts[i][0]) * (by - ay)) / L;
+    if (d > far) { far = d; at = i; }
+  }
+  if (far <= eps) return [pts[0], pts[pts.length - 1]];
+  return [...simplify(pts.slice(0, at + 1), eps).slice(0, -1), ...simplify(pts.slice(at), eps)];
+}
+
+// ---------------------------------------------------------------- hitbox designer
+const hb = { ti: -1, pts: [], drag: -1, img: null, fit: null };
+function openHitbox(ti) {
+  const f = typeFrame(types[ti], "", 0);
+  hb.ti = ti; hb.f = f; hb.pts = hitboxPoints(f).map(p => p.slice()); hb.drag = -1;
+  hb.img = frameCanvas(f);
+  $("#hbTitle").textContent = `Hitbox: ${assetLabel(ti)} (${ASSET_MODES[assetMode(types[ti])]})`;
+  $("#hbModal").hidden = false;
+  hbDraw();
+}
+function hbClose() { $("#hbModal").hidden = true; hb.ti = -1; }
+function hbLayout() {
+  const c = $("#hbCanvas"), dpr = devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const pad = 40, k = Math.min((W - 2 * pad) / hb.f.w, (H - 2 * pad) / hb.f.h);
+  hb.fit = { k, x: (W - hb.f.w * k) / 2, y: (H - hb.f.h * k) / 2, w: hb.f.w * k, h: hb.f.h * k, dpr };
+  return c;
+}
+const hbToScreen = ([x, y]) => [hb.fit.x + x * hb.fit.w, hb.fit.y + y * hb.fit.h];
+const hbFromScreen = (sx, sy) => [(sx - hb.fit.x) / hb.fit.w, (sy - hb.fit.y) / hb.fit.h];
+function hbDraw() {
+  if (hb.ti < 0) return;
+  const c = hbLayout(), x = c.getContext("2d"), F = hb.fit;
+  x.setTransform(F.dpr, 0, 0, F.dpr, 0, 0);
+  x.clearRect(0, 0, c.width, c.height);
+  x.fillStyle = "#ffffff10"; x.fillRect(F.x, F.y, F.w, F.h);
+  if (!hb.img) hb.img = frameCanvas(hb.f);
+  if (hb.img) x.drawImage(hb.img, F.x, F.y, F.w, F.h); else setTimeout(hbDraw, 200);
+  x.strokeStyle = "#fff4"; x.setLineDash([4, 4]); x.strokeRect(F.x, F.y, F.w, F.h); x.setLineDash([]);
+  const col = HITBOX_COLORS[assetMode(types[hb.ti])] || "#7ad3ff";
+  x.beginPath(); hb.pts.forEach((p, i) => { const [X, Y] = hbToScreen(p); i ? x.lineTo(X, Y) : x.moveTo(X, Y); }); x.closePath();
+  x.fillStyle = col + "40"; x.fill(); x.strokeStyle = col; x.lineWidth = 2; x.stroke();
+  hb.pts.forEach((p, i) => {
+    const [X, Y] = hbToScreen(p);
+    x.beginPath(); x.arc(X, Y, i === hb.drag ? 7 : 5.5, 0, Math.PI * 2);
+    x.fillStyle = "#fff"; x.fill(); x.strokeStyle = "#000"; x.lineWidth = 1.5; x.stroke();
+  });
+}
+function hbPointAt(sx, sy) {
+  let best = -1, bd = 10;
+  hb.pts.forEach((p, i) => { const [X, Y] = hbToScreen(p); const d = Math.hypot(X - sx, Y - sy); if (d < bd) { bd = d; best = i; } });
+  return best;
+}
+function hbEdgeAt(sx, sy) {
+  let best = -1, bd = 8;
+  for (let i = 0; i < hb.pts.length; i++) {
+    const [ax, ay] = hbToScreen(hb.pts[i]), [bx, by] = hbToScreen(hb.pts[(i + 1) % hb.pts.length]);
+    const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((sx - ax) * dx + (sy - ay) * dy) / (dx * dx + dy * dy || 1)));
+    const d = Math.hypot(ax + t * dx - sx, ay + t * dy - sy);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+function hbRemove(i) { if (i >= 0 && hb.pts.length > 3) { hb.pts.splice(i, 1); hbDraw(); } }
+{
+  const c = $("#hbCanvas");
+  const pos = e => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  c.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    const [sx, sy] = pos(e);
+    let i = hbPointAt(sx, sy);
+    if (i < 0) { const edge = hbEdgeAt(sx, sy); if (edge < 0) return; hb.pts.splice(edge + 1, 0, hbFromScreen(sx, sy)); i = edge + 1; }
+    hb.drag = i; c.setPointerCapture(e.pointerId); hbDraw();
+  });
+  c.addEventListener("pointermove", e => {
+    if (hb.drag < 0) return;
+    const [sx, sy] = pos(e), [x, y] = hbFromScreen(sx, sy);
+    const clamp = v => Math.max(-0.5, Math.min(1.5, v));
+    hb.pts[hb.drag] = [clamp(x), clamp(y)]; hbDraw();
+  });
+  c.addEventListener("pointerup", () => { hb.drag = -1; hbDraw(); });
+  c.addEventListener("contextmenu", e => { e.preventDefault(); const [sx, sy] = pos(e); hbRemove(hbPointAt(sx, sy)); });
+  c.addEventListener("dblclick", e => { const [sx, sy] = pos(e); hbRemove(hbPointAt(sx, sy)); });
+  $("#hbAuto").onclick = () => {
+    const img = hb.img || frameCanvas(hb.f); if (!img) return;
+    const poly = autoHitbox(img, 0, 0);
+    hb.pts = poly ? poly.reduce((o, v, i) => (i % 2 ? o[o.length - 1].push(v) : o.push([v]), o), []) : [[0, 0], [1, 0], [1, 1], [0, 1]];
+    hbDraw();
+  };
+  $("#hbBox").onclick = () => { hb.pts = [[0, 0], [1, 0], [1, 1], [0, 1]]; hbDraw(); };
+  $("#hbCancel").onclick = hbClose;
+  $("#hbSave").onclick = async () => {
+    const ti = hb.ti, f = hb.f;
+    const poly = hb.pts.flatMap(([x, y]) => [+(x - f.originX).toFixed(5), +(y - f.originY).toFixed(5)]);
+    hbClose();
+    try { await assetCall({ action: "update", name: assetLabel(ti), poly }); setStatus("Hitbox saved ✓", "ok"); }
+    catch (e) { setStatus("Couldn't save the hitbox: " + e.message, "bad"); }
+  };
+  $("#hbModal").addEventListener("pointerdown", e => { if (e.target.id === "hbModal") hbClose(); });
+  addEventListener("keydown", e => { if (hb.ti >= 0 && e.key === "Escape") { e.stopPropagation(); hbClose(); } }, true);
+  addEventListener("resize", () => hbDraw());
+}
+
 function numInput(value, onSet, step = 1) {
   return el("input", { type: "number", value: Math.round(value * 100) / 100, step,
     on: { change: e => { const v = parseFloat(e.target.value); if (!isNaN(v)) change(() => onSet(v)); } } });
 }
 const NAMES = { block: "Ground", jumpthru: "Jump-through platform", top: "Grass top", spawner: "Powerup spawn", pad: "Jump pad",
-  fish: "Fish", bgimg: "Background picture", decor: "Decoration" };
+  fish: "Fish", bgimg: "Background picture", decor: "Decoration", asset: "Imported picture", gate: "Gate", climb: "Climb wall" };
 
 function renderPropsLight() { if (!drag) renderProps(); else if (sel && sel.t === "item") {
   const g = geo(sel.item.inst);
@@ -1242,6 +1746,17 @@ function renderProps() {
   const g = geo(it.inst);
   p.append(el("h2", {}, NAMES[it.kind] || types[it.inst[1]].name));
   if (it.kind === "decor") p.append(el("p", { className: "hint" }, types[it.inst[1]].name));
+  if (it.kind === "gate") {
+    const name = types[it.inst[1]].name;
+    p.append(el("div", { className: "row" }, el("label", {}, "Who"), gateSelect(name, v => setGateWho(it, v))),
+      el("p", { className: "hint" }, GATES[name].long + " can run through. Everyone else bumps into it."));
+  }
+  if (it.kind === "asset") {
+    const ti = it.inst[1];
+    p.append(el("p", { className: "hint" }, assetLabel(ti)),
+      el("div", { className: "row" }, el("label", {}, "Players"), modeSelect(ti, () => {})),
+      el("div", { className: "row" }, el("button", { disabled: assetMode(types[ti]) === "none", on: { click: () => openHitbox(ti) } }, "Edit hitbox…")));
+  }
   p.append(
     el("div", { className: "row" }, el("label", {}, "X"), numInput(g.x, v => moveItem(it, v - it.inst[0][0], 0)),
       el("label", { style: "min-width:0" }, "Y"), numInput(g.y, v => moveItem(it, 0, v - it.inst[0][1]))),
@@ -1257,7 +1772,7 @@ function renderProps() {
         if (e.target.checked) addTop(it); else { removeInst(it.top.inst); rebuild(); }
       }) } }), "Grass top")));
   }
-  if (it.kind === "decor") {
+  if (it.kind === "decor" || it.kind === "asset") {
     const t = types[it.inst[1]], pp = it.inst[5];
     const row = el("div", { className: "row" });
     if (t.anims && pp && typeof pp[1] === "string") {
@@ -1352,10 +1867,137 @@ function renderMapProps(p) {
   p.append(el("p", { className: "hint" }, tp
     ? `${cur.extras.teleports.length} pair(s). Use the Teleport tool to add some. No pairs = no teleporters on this map.`
     : "Off: this map keeps the teleporter spots built into the game."));
+  p.append(el("div", { className: "row" },
+    el("button", { title: "Round every position and size to whole pixels, straighten almost-straight things and close tiny gaps between ground pieces", on: { click: tidyMap } }, "Tidy up map")),
+    el("p", { className: "hint" }, "Rounds positions/sizes to whole pixels and closes gaps or overlaps of 3px or less between ground, platforms and pictures (where players get stuck). Undo with Ctrl+Z."));
+  if (tidyMarks) {
+    const live = items.filter(it => tidyMarks.has(it.inst[2]));
+    const fixed = live.filter(it => tidyMarks.get(it.inst[2]).fixed).sort((a, b) => tidyMarks.get(b.inst[2]).px - tidyMarks.get(a.inst[2]).px);
+    p.append(el("p", { className: "hint" },
+      el("b", { style: "color:#ff9cf8" }, `${fixed.length} lined up`), " (pink, with how far they moved) and ",
+      el("b", { style: "color:#ffe66d" }, `${live.length - fixed.length} just rounded`), " (faint yellow)."));
+    if (fixed.length) p.append(el("div", { style: "display:flex;flex-direction:column;gap:4px;max-height:220px;overflow-y:auto;margin:6px 0" },
+      ...fixed.map(it => el("button", { style: "text-align:left;padding:3px 8px", title: "Show it on the map", on: { click: () => centerOn(it) } },
+        `${NAMES[it.kind] || types[it.inst[1]].name} · moved ${Math.round(tidyMarks.get(it.inst[2]).px * 10) / 10}px`))));
+    p.append(el("div", { className: "row" }, el("button", { on: { click: clearTidyMarks } }, "Clear highlights")));
+  }
   const counts = {};
   for (const it of items) counts[it.kind] = (counts[it.kind] || 0) + 1;
   p.append(el("p", { className: "hint" },
     `${counts.spawner || 0} powerup spots · ${counts.block || 0} ground · ${counts.jumpthru || 0} jump-thru · ${counts.pad || 0} jump pads · ${counts.fish || 0} fish`));
+}
+
+// ------------------------------------------------------------ tidy up
+const TIDY_GAP = 3;  // px: edges this close together become one edge
+const COLLIDE_KINDS = new Set(["block", "jumpthru", "asset", "gate", "climb"]);
+// group nearly equal values; each maps to its group's whole-pixel middle
+function clusterMap(vals) {
+  const sorted = [...new Set(vals)].sort((a, b) => a - b), out = new Map();
+  for (let i = 0; i < sorted.length;) {
+    let j = i;
+    // chain values that are each within TIDY_GAP of the last one, up to twice that in total
+    while (j + 1 < sorted.length && sorted[j + 1] - sorted[j] <= TIDY_GAP && sorted[j + 1] - sorted[i] <= 2 * TIDY_GAP) j++;
+    const group = sorted.slice(i, j + 1);
+    // the value most objects already use wins; ties: the middle one
+    const count = v => vals.filter(x => x === v).length;
+    const pick = group.reduce((a, v) => (count(v) > count(a) ? v : a), group[Math.floor(group.length / 2)]);
+    for (const v of group) out.set(v, Math.round(pick));
+    i = j + 1;
+  }
+  return out;
+}
+// put a straight object's world box at l/t/r/b, keeping its origin, angle and mirroring
+function setBox(inst, l, t, r, b) {
+  const g = geo(inst), a = Math.round(g.a / RIGHT) * RIGHT, sideways = Math.abs(Math.sin(a)) > 0.5;
+  const aw = sideways ? b - t : r - l, ah = sideways ? r - l : b - t;
+  const [cx, cy] = rot((0.5 - g.ox) * aw, (0.5 - g.oy) * ah, a);
+  setGeo(inst, { ...g, a: Math.abs(a) < 1e-9 ? 0 : a, x: (l + r) / 2 - cx, y: (t + b) / 2 - cy,
+    w: aw * Math.sign(g.w || 1), h: ah * Math.sign(g.h || 1) });
+}
+const roundish = v => Math.round(v * 100) / 100;
+// what the last Tidy up changed, highlighted on the map until you undo, tidy again or clear it:
+// uid -> { px: how far its edges moved, fixed: moved more than half a pixel (a gap / ledge closed or straightened) }
+let tidyMarks = null;
+function tidyMap() {
+  let moved = 0, gaps = 0;
+  const marks = new Map();
+  change(() => {
+    const before = new Map(items.map(it => [it.inst, JSON.stringify(it.inst[0].slice(0, 7))]));
+    const boxBefore = new Map(items.map(it => [it.inst, aabb(it.inst)]));
+    // 1. almost straight (within half a degree) -> straight
+    for (const it of items) {
+      if (it.kind === "slope" || it.kind === "top" || it.kind === "bgimg") continue;
+      const a = it.inst[0][6], k = Math.round(a / RIGHT) * RIGHT;
+      if (Math.abs(angleDiff(a, k)) < Math.PI / 360) it.inst[0][6] = Math.abs(k) < 1e-9 ? 0 : k;
+    }
+    // 2. straight things players collide with: line up edges that are within a few px, whole pixels
+    const solid = items.filter(it => COLLIDE_KINDS.has(it.kind) && isAxis(it.inst[0][6]) && !hiddenLayers.has(it.layer));
+    const boxes = solid.map(it => aabb(it.inst));
+    const mx = clusterMap(boxes.flatMap(b => [b.l, b.r])), my = clusterMap(boxes.flatMap(b => [b.t, b.b]));
+    solid.forEach((it, i) => {
+      const b = boxes[i];
+      let l = mx.get(b.l), r = mx.get(b.r), t = my.get(b.t), bb = my.get(b.b);
+      if (r - l < 4 || bb - t < 4) { l = Math.round(b.l); r = Math.round(b.r); t = Math.round(b.t); bb = Math.round(b.b); }
+      if ([l - b.l, r - b.r, t - b.t, bb - b.b].some(d => Math.abs(d) > 0.5)) gaps++;
+      setBox(it.inst, l, t, r, bb);
+    });
+    // 3. everything else (tilted ground, decorations, pads, spawn spots): whole pixels
+    const done = new Set(solid);
+    for (const it of items) {
+      if (done.has(it) || it.kind === "slope" || it.kind === "top" || it.kind === "bgimg" || it.kind === "fish") continue;
+      const w = it.inst[0];
+      if (isAxis(w[6])) { const b = aabb(it.inst); setBox(it.inst, Math.round(b.l), Math.round(b.t), Math.round(b.r), Math.round(b.b)); }
+      else { w[0] = Math.round(w[0]); w[1] = Math.round(w[1]); w[3] = Math.round(w[3]) || w[3]; w[4] = Math.round(w[4]) || w[4]; w[6] = roundish(w[6] * 180 / Math.PI) * Math.PI / 180; }
+    }
+    for (const it of items) if (it.top) syncTop(it);
+    // player starts and teleporters: whole pixels too
+    for (const p of [...(cur.extras.starts || []), ...(cur.extras.teleports || []).flatMap(t => [t.a, t.b])]) { p[0] = Math.round(p[0]); p[1] = Math.round(p[1]); }
+    for (const it of items) {
+      if (before.get(it.inst) === JSON.stringify(it.inst[0].slice(0, 7)) || it.kind === "top" || it.kind === "slope") continue;
+      moved++;
+      const a = boxBefore.get(it.inst), b = aabb(it.inst);
+      const d = Math.max(Math.abs(a.l - b.l), Math.abs(a.r - b.r), Math.abs(a.t - b.t), Math.abs(a.b - b.b));
+      marks.set(it.inst[2], { px: d, fixed: d > 0.5 });
+    }
+  });
+  tidyMarks = marks.size ? marks : null;
+  renderProps(); redraw();
+  setStatus(moved ? `Tidied ${moved} objects` + (gaps ? `, lined up ${gaps} that were a few px off (pink)` : "") + ". Ctrl+Z undoes it." : "Already tidy ✓", "ok");
+}
+function clearTidyMarks() { if (tidyMarks) { tidyMarks = null; renderProps(); redraw(); } }
+function centerOn(it) {
+  const b = aabb(it.inst);
+  view.z = Math.max(view.z, 0.5);
+  view.x = (b.l + b.r) / 2 - canvas.clientWidth / 2 / view.z;
+  view.y = (b.t + b.b) / 2 - canvas.clientHeight / 2 / view.z;
+  flashUid = it.inst[2]; flashT0 = performance.now();
+  const loop = () => { redraw(); if (performance.now() - flashT0 < 1200) requestAnimationFrame(loop); else { flashUid = 0; redraw(); } };
+  loop();
+}
+let flashUid = 0, flashT0 = 0;
+// outlines on everything the last tidy touched: pink + "2.4px" = lined up / straightened, faint yellow = just rounded
+function drawTidyMarks() {
+  if (!tidyMarks) return;
+  ctx.save();
+  for (const it of items) {
+    const m = tidyMarks.get(it.inst[2]);
+    if (!m || hiddenLayers.has(it.layer)) continue;
+    const c = corners(it.inst);
+    const flash = it.inst[2] === flashUid ? 1 + 2 * Math.abs(Math.sin((performance.now() - flashT0) / 150)) : 1;
+    ctx.beginPath(); c.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
+    if (m.fixed) {
+      ctx.setLineDash([]); ctx.lineWidth = px(5 * flash); ctx.strokeStyle = "#ff3df2aa"; ctx.stroke();
+      ctx.lineWidth = px(2); ctx.strokeStyle = "#fff"; ctx.stroke();
+      const b = aabb(it.inst);
+      ctx.font = `700 ${px(12)}px system-ui`; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+      const label = `${Math.round(m.px * 10) / 10}px`;
+      ctx.lineWidth = px(3); ctx.strokeStyle = "#000c"; ctx.strokeText(label, (b.l + b.r) / 2, b.t - px(4));
+      ctx.fillStyle = "#ff9cf8"; ctx.fillText(label, (b.l + b.r) / 2, b.t - px(4));
+    } else {
+      ctx.setLineDash([px(4), px(4)]); ctx.lineWidth = px(1.5); ctx.strokeStyle = "#ffe66dbb"; ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 function resizeMap(W, H) {
@@ -1471,6 +2113,7 @@ $("#undo").onclick = undo; $("#redo").onclick = redo;
 $("#snapBtn").onclick = toggleSnap; $("#guideBtn").onclick = toggleGuide; $("#screenBtn").onclick = toggleScreen; $("#playBtn").onclick = togglePlay;
 $("#fitBtn").onclick = fitView; $("#saveBtn").onclick = save; $("#testBtn").onclick = test; $("#newMap").onclick = newMap;
 $("#bgFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) uploadBackground(f); };
+$("#assetFile").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) importAsset(f); };
 $("#mapSelect").onchange = async e => {
   if (dirty && !confirm("You have unsaved changes on this map. Throw them away?")) { e.target.value = cur.name; return; }
   await openMap(e.target.value);

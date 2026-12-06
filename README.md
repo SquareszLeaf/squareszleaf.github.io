@@ -19,7 +19,25 @@ python3 tools/editor_server.py maps
 Opens the map editor at http://localhost:5501/tools/map-editor.html.
 - **New map…** makes an empty map (its own background, ground and platform pictures, which you can repaint in the sprite editor, plus a placeholder fish).
 - Tools: **Ground** (drag; rotate with the round handle for slopes), **Jump-thru** platforms, **Powerup** spawn spots, **Jump pad**, **Fish** (click to place, keep clicking to draw its swim path), **Teleport** pairs, **Decor** (trees etc).
+- **Pictures**: import your own PNG/JPG. Each one becomes an object (`asset_<name>`, picture in `images/asset_<name>.png`) that players
+  either bump into (**Solid**), stand on and jump up through (**Jump-through**), or walk through (**Walk-through**).
+  The hitbox is traced from the picture's see-through edges; **Edit hitbox…** lets you drag its dots.
+  Changing the collision mode or hitbox changes every copy of that picture on every map.
+- **Gate**: a striped wall only one side can run through. **Chasers** (orange, whoever is "it"; in crown mode everyone
+  without the crown) or **Runners** (teal, everyone else). Pick who in the tool options or on a selected gate.
+  The objects come from `python3 tools/add_gates.py`; `scripts/mods.js` section 10 does the rest.
+- **Climb wall**: jump into its side and you stick to it, leaning away from it, then slide down slowly (speeding up to a
+  limit). Press jump to kick off it, away from the wall and upward, so two facing walls make a shaft you can climb.
+  The object comes from `python3 tools/add_climb_wall.py`; `scripts/mods.js` section 11 does the rest (tweak
+  `SLIDE_MAX`, `SLIDE_TAU`, `KICK_UP`, `MIN_STICK`, `LEAVE_GRACE`, `TILT` there). You must hang on 0.1s before you can kick off, and can still kick off for 0.2s after letting go.
 - Map settings (click empty space): size, sky colour, **Upload background…**, custom player start spots.
+- **Snapping**: while you move, resize or draw, edges stick to other objects' edges (pink guide lines), sizes stick to
+  sizes the same kind of object already uses (the size readout says "same"), then to the 10px grid (**Snap**, G).
+  Hold **Alt/Option** while dragging to place freely.
+- **Tidy up map** (map settings): rounds everything to whole pixels and closes gaps/overlaps of 3px or less between
+  ground, platforms and pictures, so players don't snag on tiny ledges. Ctrl+Z undoes it.
+  Afterwards it outlines what it changed: pink with the distance for things it lined up or straightened, faint yellow for
+  things it only rounded. The map panel lists the pink ones (click one to jump to it).
 - **Jump guide** shows how high/far a player can jump at the mouse. **Preview fish** plays the fish paths.
 - **Test in game** saves and opens the game in test mode: whichever map you pick opens the one you're editing.
 - Scroll/pinch to zoom, drag empty space (or hold Space) to pan. Ctrl+Z undo, Ctrl+D duplicate, Del delete.
@@ -45,3 +63,9 @@ GAME SETTINGS on the "choose map" screen has three extra rows (kept until the pa
 - **TAGBACKS: ON / OFF.** OFF means the player who just stopped being "it" can't get it straight back for 1 second (a ring shows around them).
 
 The buttons, pictures and variables are added to `data.json` by `python3 tools/add_game_modes.py`; the rules are in `scripts/mods.js` (section 9).
+
+## Intro video
+
+The first time someone opens the game it shows "Audio warning (music)" on black for 2 seconds, then plays `media/intro.mp4` (game sound is muted while it plays). After that it only plays from the **Replay intro** button in the top left of the main menu. Skip it with the button in the corner or Esc. Browsers block sound until the page has been clicked, so if the video can't start on its own it asks for a click first. Add `?intro` to the URL to force it to play. The code is in `scripts/intro.js`, and remembering that someone has already seen it uses the `tagIntroSeen` key in localStorage.
+
+The menu logo is `images/menu_logo.png` (the `Sprite3` object on the `menu` layout).

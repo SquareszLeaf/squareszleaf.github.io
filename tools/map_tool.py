@@ -285,6 +285,7 @@ def save_map(payload):
         layers["bg"][4] = [int(c) for c in payload["bgColor"]]
     top = max([p[21]] + [u + 1 for u in seen])
     p[21] = top
+    fix_instances(p)
     dump(raw)
     if "extras" in payload:
         save_extras(name, payload["extras"])
@@ -314,6 +315,118 @@ def set_background(name, png_bytes):
     p[3][ti][7][0][7] = [frame_entry(path, w, h, 0, 0)]
     dump(raw)
 
+
+
+# ------------------------------------------------------------------ custom pictures ("assets")
+# A picture you import in the map editor becomes its own object type, asset_<name>, with one of
+# three collision modes. Each mode borrows its behaviours from an object the game already has:
+ASSET_NAME_RE = re.compile(r"^[a-z0-9_]{1,24}$")
+ASSET_MODES = {
+    "none": ("naklon", []),                                 # walk through it (decoration)
+    "solid": ("platform_map1", [[True, ""]]),               # like ground: can't go through
+    "jumpthru": ("platform_map3_op", [[False, ""], [True]]),  # stand on it, jump up through it
+}
+
+
+def asset_mode(t):
+    names = [b[0] for b in t[8]]
+    return "jumpthru" if "Jumpthru" in names else "solid" if "Solid" in names else "none"
+
+
+def _asset_type(p, name):
+    ti = type_index(p, "asset_" + name)
+    if ti < 0:
+        raise ValueError("no picture called " + name)
+    return ti
+
+
+def _check_poly(poly):
+    if poly is None:
+        return []
+    if (not isinstance(poly, list) or len(poly) % 2 or not 6 <= len(poly) <= 128
+            or not all(isinstance(v, (int, float)) and -2 <= v <= 2 for v in poly)):
+        raise ValueError("bad hitbox")
+    return [round(float(v), 5) for v in poly]
+
+
+def _write_asset_png(name, png_bytes):
+    if not png_bytes.startswith(b"\x89PNG"):
+        raise ValueError("not a PNG")
+    path = f"images/asset_{name}.png"
+    with open(os.path.join(ROOT, path), "wb") as f:
+        f.write(png_bytes)
+    w, h = png_size(os.path.join(ROOT, path))
+    if w > 4096 or h > 4096:
+        raise ValueError("picture is too big (4096 px max)")
+    return path, w, h
+
+
+def _set_asset_mode(p, ids, ti, mode):
+    if mode not in ASSET_MODES:
+        raise ValueError("unknown collision mode " + str(mode))
+    old = p[3][ti]
+    if asset_mode(old) == mode:
+        return
+    base = copy.deepcopy(p[3][type_index(p, ASSET_MODES[mode][0])])
+    base[0], base[11], base[7] = old[0], old[11], old[7]  # keep the name, id and pictures
+    for b in base[8]:
+        b[2] = ids.sid()
+    p[3][ti] = base
+    fix_instances(p)
+
+
+# gates (tools/add_gates.py): walls only some players get through; mods.js reads the solid tag
+GATE_TAGS = {"gate_chaser": "chaserpass", "gate_runner": "runnerpass"}
+
+
+def fix_instances(p):
+    """Each placed picture / gate needs settings for exactly the behaviours its type has."""
+    for L in p[5]:
+        for layer in L[9]:
+            for inst in layer[14]:
+                t = p[3][inst[1]]
+                if t[0].startswith("asset_"):
+                    inst[4] = copy.deepcopy(ASSET_MODES[asset_mode(t)][1])
+                elif t[0] in GATE_TAGS:
+                    inst[4] = [[True, GATE_TAGS[t[0]]]]
+                elif t[0] == "climb_wall":
+                    inst[4] = [[True, ""]]
+
+
+def asset(req, png_bytes=None):
+    """One call for everything the editor does with imported pictures.
+    req: {"action": "new" | "update" | "image", "name": ..., "mode"?: ..., "poly"?: [...]}"""
+    name = str(req.get("name", "")).strip().lower()
+    if not ASSET_NAME_RE.match(name):
+        raise ValueError("picture names are lowercase letters, numbers and _ (24 max)")
+    raw = load()
+    p = proj(raw)
+    ids = Ids(p)
+    action = req.get("action")
+    if action == "new":
+        if type_index(p, "asset_" + name) >= 0:
+            raise ValueError("there's already a picture called " + name)
+        mode = req.get("mode", "solid")
+        if mode not in ASSET_MODES:
+            raise ValueError("unknown collision mode " + str(mode))
+        path, w, h = _write_asset_png(name, png_bytes or b"")
+        t = sprite_type_with_image(p, ids, ASSET_MODES[mode][0], "asset_" + name, path, w, h)
+        t[7][0][1] = 0  # one still picture
+        t[7][0][7][0][11] = _check_poly(req.get("poly"))
+    else:
+        ti = _asset_type(p, name)
+        frame = p[3][ti][7][0][7][0]
+        if action == "image":
+            path, w, h = _write_asset_png(name, png_bytes or b"")
+            frame[1], frame[4], frame[5] = os.path.getsize(os.path.join(ROOT, path)), w, h
+        elif action != "update":
+            raise ValueError("unknown action " + str(action))
+        if "poly" in req:
+            frame[11] = _check_poly(req["poly"])
+        if "mode" in req:
+            _set_asset_mode(p, ids, ti, req["mode"])
+    dump(raw)
+    return "asset_" + name
 
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "new":

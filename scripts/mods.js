@@ -14,6 +14,8 @@
 //  8. Camera            - zooms out enough to keep every player on screen, and centres the map
 //                          when it gets smaller than the screen
 //  9. Game modes         - crown mode, points (time spent "it") and no tagbacks, from GAME SETTINGS
+// 10. Gates              - walls only the chasers (or only the runners) can run through
+// 11. Climb walls        - stick to them, slide down slowly, jump off them
 {
     const C3 = self.C3;
     const T = self.TagModTables;
@@ -555,7 +557,7 @@
         const showTag = () => {
             const tag = document.createElement("div");
             tag.textContent = `TEST MODE: every map opens ${TEST_MAP}`;
-            tag.style.cssText = "position:fixed;left:8px;top:8px;z-index:99999;padding:4px 10px;border-radius:6px;"
+            tag.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:99999;padding:4px 10px;border-radius:6px;"
                 + "background:#000a;color:#ffd84a;font:600 13px system-ui,sans-serif;pointer-events:none";
             document.body.appendChild(tag);
         };
@@ -645,18 +647,73 @@
             for (const inst of (t2 ? t2.GetInstances() : [])) setPos(inst, b[0], b[1]);
         }
         const t = now - round.t0;
+        const riders = round.fish.length ? fishRiders(runtime) : [];
         for (const f of round.fish) {
             if (f.inst.IsDestroyed()) continue;
             const [x, y] = pointAt(f, fishDistance(f, t));
             const wi = f.inst.GetWorldInfo();
-            const dx = x - wi.GetX();
+            const ox = wi.GetX(), oy = wi.GetY();
+            const dx = x - ox;
+            const coll = runtime.GetCollisionEngine();
+            const was = new Set(riders.filter(r => coll.TestOverlap(r.inst, f.inst)));
             if (f.flip && Math.abs(dx) > 0.01) {
                 const w = dx < 0 ? -f.w : f.w;  // negative width = mirrored (the picture faces right)
                 if (wi.GetWidth() !== w) wi.SetWidth(w);
             }
             setPos(f.inst, x, y);
+            for (const r of riders) carryRider(coll, r, f.inst, x - ox, y - oy, was.has(r));
         }
         runtime.UpdateRender();
+    }
+
+    // The fish is a one-way (jump-through) platform that we teleport along its path each tick, and
+    // the game's platform movement only handles a one-way floor you fall onto. So:
+    //  - a fish rising into someone (standing on a one-way floor, or falling) went straight through
+    //    them: lift them onto its back instead.
+    //  - someone riding a sinking fish got carried down through one-way floors: drop them off on the
+    //    floor instead, and let the fish carry on without them.
+    function fishRiders(runtime) {
+        const out = [];
+        for (const name of PLAYERS) {
+            const cls = runtime.GetObjectClassByName(name);
+            for (const inst of cls ? cls.GetInstances() : []) {
+                if (inst.IsDestroyed()) continue;
+                const plat = inst.GetBehaviorSdkInstanceFromCtor(C3.Behaviors.Platform);
+                if (plat && plat._IsEnabled()) out.push({ inst, plat });
+            }
+        }
+        return out;
+    }
+
+    function standOn(plat, floor) {  // make the game think they're already standing on this floor
+        const fwi = floor.GetWorldInfo();
+        plat._lastFloorObject = floor;
+        plat._lastFloorX = fwi.GetX();
+        plat._lastFloorY = fwi.GetY();
+        plat._floorIsJumpthru = true;
+    }
+
+    function carryRider(coll, { inst, plat }, fish, mx, my, wasOverlapping) {
+        const pwi = inst.GetWorldInfo();
+        const riding = plat._lastFloorObject === fish && plat._dy === 0;  // the game will move them with it
+        if (riding && my > 0) {
+            // where the game is about to put them: does that sink their feet into a one-way floor?
+            const px = pwi.GetX(), py = pwi.GetY();
+            const before = new Set(coll.TestOverlapJumpthru(inst, true));
+            pwi.SetXY(px + mx, py + my);
+            pwi.SetBboxChanged();
+            const floor = coll.TestOverlapJumpthru(inst, true).find(j => j !== fish && !before.has(j));
+            if (floor && coll.PushOutSolid(inst, 0, -1, Math.ceil(my) + 2, true, floor)) {
+                standOn(plat, floor);
+                return;
+            }
+            pwi.SetXY(px, py);
+            pwi.SetBboxChanged();
+            return;
+        }
+        if (riding || wasOverlapping || my >= 0 || plat._dy < 0) return;  // jumping up through it is fine
+        if (!coll.TestOverlap(inst, fish)) return;
+        if (coll.PushOutSolid(inst, 0, -1, Math.ceil(-my) + 2, true, fish)) standOn(plat, fish);
     }
 
     // ---------------------------------------------------------------- 7. slope tilt fix
@@ -930,6 +987,155 @@
         }
     }
 
+    // ---------------------------------------------------------------- 10. Gates
+    // gate_chaser / gate_runner are solid walls tagged "chaserpass" / "runnerpass" (tools/add_gates.py).
+    // Every tick each player is told to ignore the tag for their side: chasers are whoever is "it"
+    // (in crown mode: everyone without the crown), runners are everyone else. Clones follow their player.
+    // Someone whose side changes while they're inside a gate can still walk out of it.
+    const GATE_TAGS = { gate_chaser: "chaserpass", gate_runner: "runnerpass" };
+    const gateFilter = new WeakMap();  // player instance -> tags it currently ignores
+
+    function startGates(runtime) {
+        for (const [name, tag] of Object.entries(GATE_TAGS)) {
+            const cls = runtime.GetObjectClassByName(name);
+            for (const g of cls ? cls.GetInstances() : []) {
+                const solid = g.GetBehaviorSdkInstanceFromCtor(C3.Behaviors.solid);
+                if (solid) solid.SetTags(tag);
+            }
+        }
+    }
+
+    function tickGates(runtime) {
+        const gates = [];
+        for (const [name, tag] of Object.entries(GATE_TAGS)) {
+            const cls = runtime.GetObjectClassByName(name);
+            for (const g of cls ? cls.GetInstances() : []) gates.push([g, tag]);
+        }
+        if (!gates.length) return;
+        const it = varValue(runtime, VODA_SID);
+        const engine = runtime.GetCollisionEngine();
+        PLAYERS.forEach((name, i) => {
+            const cls = runtime.GetObjectClassByName(name);
+            const isIt = it === i + 1;
+            const own = (modes.crown ? !isIt : isIt) ? "chaserpass" : "runnerpass";
+            for (const p of cls ? cls.GetInstances() : []) {
+                const tags = new Set([own]);
+                for (const [g, tag] of gates) if (!tags.has(tag) && engine.TestOverlap(p, g)) tags.add(tag);
+                const str = [...tags].sort().join(" ");
+                if (gateFilter.get(p) !== str) {
+                    p.GetWorldInfo().SetSolidCollisionFilter(false, str);  // false = ignore these tags
+                    gateFilter.set(p, str);
+                }
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- 11. Climb walls
+    // climb_wall is a solid wall (tools/add_climb_wall.py). A player in the air touching its side sticks:
+    //  - still rising when you hit it: you keep half that upward speed, then stick
+    //  - then you slide down, speeding up but never past a limit: SLIDE_MAX * (1 - e^(-t / SLIDE_TAU))
+    //  - pressing jump (a new press, not a held key) kicks you off: away from the wall at full run speed
+    //    and up with KICK_UP of your jump strength (the slide speed isn't added). For KICK_LOCK seconds
+    //    you're pushed away from the wall even if you hold towards it, so the kick doesn't get cancelled
+    //  - while stuck, your skin leans TILT degrees away from the wall
+    //  - pressing jump just before you reach the wall (JUMP_BUFFER) still kicks you off when you get there
+    //  - you have to hang on for MIN_STICK seconds before you can kick off; a jump pressed sooner waits for it
+    //  - let go of the wall (move away from it, or slide off its end) and you can still kick off it for
+    //    LEAVE_GRACE seconds afterwards: same kick, away from the wall you just left
+    // Speed / jump powerups make the kick stronger too, since it uses your current run speed and jump.
+    const SLIDE_MAX = 500, SLIDE_TAU = 0.4, KICK_UP = 0.9, KICK_LOCK = 0.2, TILT = 35;
+    const JUMP_BUFFER = 0.12;  // a jump pressed this long before touching the wall still counts
+    const MIN_STICK = 0.1;     // seconds on the wall before you can kick off
+    const LEAVE_GRACE = 0.2;   // seconds after letting go of the wall that a jump still kicks off it
+    const climbStates = new WeakMap();  // player inst -> { side, since, sliding, jumpHeld, lockUntil, lockSide, lean }
+
+    function wallSide(runtime, p, walls) {  // -1: climb wall on the left, 1: on the right, 0: none
+        const engine = runtime.GetCollisionEngine();
+        const b = p.GetWorldInfo().GetBoundingBox();
+        const top = b.getTop() + 6, bottom = b.getBottom() - 6;  // not just a corner clipping the wall's top
+        for (const side of [-1, 1]) {
+            const x = side < 0 ? b.getLeft() - 3 : b.getRight() + 3;
+            const rect = new C3.Rect(Math.min(x, side < 0 ? b.getLeft() : b.getRight()), top, Math.max(x, side < 0 ? b.getLeft() : b.getRight()), bottom);
+            for (const w of walls) if (engine.TestRectOverlap(rect, w)) return side;
+        }
+        return 0;
+    }
+
+    function tickClimb(runtime, now) {
+        const cls = runtime.GetObjectClassByName("climb_wall");
+        const walls = cls ? cls.GetInstances() : [];
+        if (!walls.length) return;
+        for (const name of PLAYERS) {
+            for (const p of runtime.GetObjectClassByName(name).GetInstances()) {
+                const plat = playerState(p).plat;
+                if (!plat || !plat._IsEnabled()) continue;
+                let c = climbStates.get(p);
+                if (!c) climbStates.set(p, c = { side: 0, since: 0, sliding: false, jumpHeld: false, lockUntil: 0, lockSide: 0, lean: null });
+                const jumpDown = !!(plat._simJump || plat._jumpKey);
+                const onFloor = !!plat._IsOnFloor();
+                if (onFloor) c.floorAt = now;
+                if (jumpDown && !c.jumpHeld && !onFloor) c.pressAt = now;  // a new press in the air (on the ground it's a normal jump)
+                c.jumpHeld = jumpDown;
+
+                // just kicked off: keep heading away from the wall for a moment
+                if (now < c.lockUntil) {
+                    if (c.lockSide < 0) { plat._simLeft = false; plat._simRight = true; }
+                    else { plat._simRight = false; plat._simLeft = true; }
+                }
+
+                const side = onFloor ? 0 : wallSide(runtime, p, walls);
+                if (onFloor) c.leftAt = -1;  // landed: no kicking off a wall you're no longer near
+                else if (!side && c.side) { c.lastSide = c.side; c.leftAt = now; }  // just let go of the wall
+                if (!side) c.grabSide = 0;  // touching it again later is a new grab
+                c.side = side || 0;
+                if (!side) c.sliding = false;
+                // the wall you can kick off: the one you're on, or the one you let go of a moment ago
+                const kickSide = side || (now - (c.leftAt ?? -1) <= LEAVE_GRACE ? c.lastSide : 0);
+                if (!kickSide) continue;
+                if (side && c.grabSide !== side) {  // grabbed on (jumping up from the ground right next to the wall isn't a grab)
+                    c.grabSide = side; c.sliding = false; c.grabAt = now;
+                    if (plat._GetVectorY() < 0 && now - (c.floorAt ?? -1) > 0.15) plat._SetVectorY(plat._GetVectorY() * 0.5);
+                }
+                // a jump pressed while on the wall (or just before grabbing it) that hasn't been used yet
+                const wantsJump = (c.pressAt ?? -1) >= c.grabAt - JUMP_BUFFER;
+                if (wantsJump && now - c.grabAt < MIN_STICK) plat._simJump = false;  // too soon: hold on, it'll fire at MIN_STICK
+                else if (wantsJump && !plat._IsIgnoreInput()) {
+                    plat._SetVectorX(-kickSide * plat._GetMaxSpeed());
+                    plat._SetVectorY(-plat._GetJumpStrength() * KICK_UP);
+                    plat._simJump = false;  // (so the platform doesn't also try its own jump)
+                    c.lockUntil = now + KICK_LOCK; c.lockSide = kickSide; c.pressAt = -1;
+                    c.side = 0; c.grabSide = 0; c.leftAt = -1; c.sliding = false;
+                    continue;
+                }
+                if (side && plat._GetVectorY() >= 0) {  // stuck: slide
+                    if (!c.sliding) { c.sliding = true; c.since = now; }
+                    const target = SLIDE_MAX * (1 - Math.exp(-(now - c.since) / SLIDE_TAU));
+                    // the platform adds gravity * dt before moving, so take that off first
+                    plat._SetVectorY(target - plat._GetGravity() * runtime.GetDt(p));
+                }
+            }
+        }
+    }
+
+    // after the events (which ease the skins' lean towards slopes): lean away from the wall while stuck
+    function leanClimbers(runtime) {
+        if (!runtime.GetObjectClassByName("climb_wall")) return;
+        for (const name of PLAYERS) {
+            for (const p of runtime.GetObjectClassByName(name).GetInstances()) {
+                const c = climbStates.get(p);
+                if (!c || !c.side) { if (c) c.lean = null; continue; }
+                const skin = skinOf(runtime, p, name);
+                if (!skin) continue;
+                // ease our own copy of the lean (the game's slope easing pulls the skin back towards 0 each tick)
+                const wi = skin.GetWorldInfo();
+                if (c.lean === null || c.lean === undefined) c.lean = wi.GetAngle();
+                const target = -c.side * TILT * Math.PI / 180;
+                c.lean += Math.atan2(Math.sin(target - c.lean), Math.cos(target - c.lean)) * 0.35;
+                wi.SetAngle(c.lean); wi.SetBboxChanged();
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- per-tick hook
     let warned = false;
     function onPreTick(runtime) {
@@ -946,6 +1152,8 @@
             tickArrow(runtime);
             tickMap(runtime, now);
             tickModes(runtime);
+            tickGates(runtime);
+            tickClimb(runtime, now);
         } catch (err) {
             if (!warned) console.error("[mods] tick error", err);
             warned = true;
@@ -959,11 +1167,14 @@
         runtime.Dispatcher().addEventListener("pretick", () => onPreTick(runtime));
         runtime.Dispatcher().addEventListener("tick2", () => {
             try { if (cloneDust.size) placeCloneDust(runtime); } catch (err) { console.error("[mods] dust error", err); }
+            try { const L = runtime.GetMainRunningLayout(); if (L && L.GetName().startsWith("map")) leanClimbers(runtime); }
+            catch (err) { console.error("[mods] climb lean error", err); }
         });
         runtime.Dispatcher().addEventListener("afterlayoutstart", () => {
             try { startRound(runtime); } catch (err) { console.error("[mods] map setup error", err); }
             try { parkAway(runtime); } catch (err) { console.error("[mods] parking error", err); }
             try { startModes(runtime); } catch (err) { console.error("[mods] game mode error", err); }
+            try { startGates(runtime); } catch (err) { console.error("[mods] gate error", err); }
         });
     }, 50);
 }

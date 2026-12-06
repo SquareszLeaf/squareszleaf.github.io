@@ -8,6 +8,8 @@ Map editor:    http://localhost:5501/tools/map-editor.html
 Game:          http://localhost:5501/
 Serves the repo folder with caching off, and lets the editors save back into the game files.
 """
+import base64
+import binascii
 import http.server
 import json
 import os
@@ -48,7 +50,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         url = urlparse(self.path)
         query = parse_qs(url.query)
-        if url.path in ("/api/new-map", "/api/save-map", "/api/map-bg"):
+        if url.path in ("/api/new-map", "/api/save-map", "/api/map-bg", "/api/asset"):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             try:
                 with DATA_LOCK:
@@ -57,9 +59,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                         map_tool.new_map(req["name"], req.get("template", "map1"))
                     elif url.path == "/api/save-map":
                         map_tool.save_map(json.loads(body))
+                    elif url.path == "/api/asset":
+                        req = json.loads(body)
+                        png = base64.b64decode(req.pop("png")) if req.get("png") else None
+                        map_tool.asset(req, png)
                     else:
                         map_tool.set_background(query.get("layout", [""])[0], body)
-            except (ValueError, KeyError, TypeError) as e:
+            except (ValueError, KeyError, TypeError, binascii.Error) as e:
                 return self.reply(400, {"error": str(e)})
             return self.reply(200, {"ok": True})
         if url.path != "/api/save-image":
