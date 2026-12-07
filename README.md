@@ -41,6 +41,12 @@ Opens the map editor at http://localhost:5501/tools/map-editor.html.
   ground, platforms and pictures, so players don't snag on tiny ledges. Ctrl+Z undoes it.
   Afterwards it outlines what it changed: pink with the distance for things it lined up or straightened, faint yellow for
   things it only rounded. The map panel lists the pink ones (click one to jump to it).
+- **Fish** settings (select a fish): **Back and forth**, **Loop around**, or **Ferry**, which waits at an end until someone
+  stands on it, then swims to the other end and waits there (**Go home**: seconds it waits empty before swimming back, 0 = never). Tick **Riders must get off before it leaves again**
+  so whoever rode it has to land on something else before it goes back (no riding it back and forth).
+  Click a middle path point to give it a **stop** time. **Trip** sets the speed from a one-way time in seconds, and the panel
+  shows the path length and trip times: two fish with the same there-and-back time stay in step all round, and **Delay**
+  holds one back at the start so they meet where you want.
 - **Jump guide** shows how high/far a player can jump at the mouse. **Preview fish** plays the fish paths.
 - **Test in game** saves and opens the game in test mode: whichever map you pick opens the one you're editing.
 - Scroll/pinch to zoom, drag empty space (or hold Space) to pan. Ctrl+Z undo, Ctrl+D duplicate, Del delete.

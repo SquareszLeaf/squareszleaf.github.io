@@ -752,26 +752,82 @@ function marker(x, y, r, fill, label, stroke = "#000a") {
   }
 }
 
-function fishPathPoints(f) { return f.mode === "pingpong" ? f.path : [...f.path, f.path[0]]; }
+function fishPathPoints(f) { return fishPlan(f).pts; }
 
-// same movement as scripts/mods.js
-function fishPos(f, t) {
-  const pts = fishPathPoints(f);
+// ---- fish movement: the same code as scripts/mods.js (section 6), keep them in step
+function fishPlan(f) {
+  const mode = f.mode === "pingpong" || f.mode === "ferry" ? f.mode : "loop";  // (no mode = loop, as before)
+  const pts = mode === "loop" ? [...f.path, f.path[0]] : f.path;
   const cum = [0];
-  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  for (let i = 1; i < pts.length; i++)
+    cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
   const len = cum[cum.length - 1];
-  if (!len) return [pts[0][0], pts[0][1]];
-  const speed = Math.max(1, f.speed || 250), pause = Math.max(0, f.pause || 0), travel = len / speed;
-  let d;
-  if (f.mode !== "pingpong") { const u = t % (travel + pause); d = u < pause ? 0 : (u - pause) * speed; }
-  else {
-    const u = t % (2 * (travel + pause));
-    d = u < travel ? u * speed : u < travel + pause ? len : u < 2 * travel + pause ? len - (u - travel - pause) * speed : 0;
+  const speed = Math.max(1, f.speed || 250);
+  const stopAt = i => (i > 0 && i < pts.length - 1 && pts[i][2] > 0 ? +pts[i][2] : 0);
+  const leg = dir => {
+    const order = pts.map((_, i) => i);
+    if (dir < 0) order.reverse();
+    const steps = [];
+    for (let k = 1; k < order.length; k++) {
+      const a = order[k - 1], b = order[k], dist = Math.abs(cum[b] - cum[a]);
+      if (dist > 0) steps.push({ dur: dist / speed, d0: cum[a], d1: cum[b] });
+      if (k < order.length - 1 && stopAt(b)) steps.push({ dur: stopAt(b), d0: cum[b], d1: cum[b] });
+    }
+    return steps;
+  };
+  const fwd = leg(1), back = mode === "loop" ? [] : leg(-1);
+  return { mode, pts, cum, len, fwd, back, pause: Math.max(0, f.pause || 0), delay: Math.max(0, f.delay || 0),
+    home: Math.max(0, f.home || 0), getOff: !!f.getOff, tf: legTime(fwd), tb: legTime(back) };
+}
+function legTime(steps) { return steps.reduce((s, x) => s + x.dur, 0); }
+function legAt(steps, t) {
+  for (const s of steps) {
+    if (t < s.dur) return s.d0 + (s.d1 - s.d0) * (t / s.dur);
+    t -= s.dur;
   }
+  return steps.length ? steps[steps.length - 1].d1 : 0;
+}
+function fishDistanceAt(p, t) {
+  t -= p.delay;
+  if (t <= 0 || p.len <= 0) return 0;
+  if (p.mode === "loop") {
+    const u = t % (p.pause + p.tf);
+    return u < p.pause ? 0 : legAt(p.fwd, u - p.pause);
+  }
+  if (p.mode === "ferry") {
+    const u = t % (2 * p.pause + p.tf + p.tb);
+    if (u < p.pause) return 0;
+    if (u < p.pause + p.tf) return legAt(p.fwd, u - p.pause);
+    if (u < 2 * p.pause + p.tf) return p.len;
+    return legAt(p.back, u - 2 * p.pause - p.tf);
+  }
+  const u = t % (p.tf + p.pause + p.tb + p.pause);
+  if (u < p.tf) return legAt(p.fwd, u);
+  if (u < p.tf + p.pause) return p.len;
+  if (u < p.tf + p.pause + p.tb) return legAt(p.back, u - p.tf - p.pause);
+  return 0;
+}
+function pathPoint(p, d) {
   let i = 1;
-  while (i < cum.length - 1 && cum[i] < d) i++;
-  const a = pts[i - 1], b = pts[i], tt = Math.min(1, Math.max(0, (d - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1)));
-  return [a[0] + (b[0] - a[0]) * tt, a[1] + (b[1] - a[1]) * tt];
+  while (i < p.cum.length - 1 && p.cum[i] < d) i++;
+  const a = p.pts[i - 1], b = p.pts[i];
+  const seg = p.cum[i] - p.cum[i - 1] || 1;
+  const t = Math.min(1, Math.max(0, (d - p.cum[i - 1]) / seg));
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+}
+// ---- end of shared fish code
+
+function fishPos(f, t) {
+  if (f.path.length < 2) return [f.path[0][0], f.path[0][1]];
+  const p = fishPlan(f);
+  return pathPoint(p, fishDistanceAt(p, t));
+}
+// how long the trip takes, for the fish panel
+function fishTimes(f) {
+  const p = fishPlan(f);
+  const stops = p.fwd.filter(s => s.d0 === s.d1).reduce((a, s) => a + s.dur, 0);
+  const cycle = p.mode === "loop" ? p.pause + p.tf : p.tf + p.tb + 2 * p.pause;
+  return { len: p.len, oneWay: p.tf, stops, cycle, mode: p.mode };
 }
 
 function draw() {
@@ -816,7 +872,7 @@ function draw() {
       const on = sel.t === "pt" && sel.i === i;
       marker(p[0], p[1], px(on ? 9 : 7), on ? "#fff" : COLORS.path, "");
       ctx.fillStyle = "#fff"; ctx.font = `bold ${px(12)}px system-ui`; ctx.textAlign = "left"; ctx.textBaseline = "bottom";
-      ctx.fillText(String(i + 1), p[0] + px(9), p[1] - px(6));
+      ctx.fillText(String(i + 1) + (p[2] > 0 && i > 0 && i < f.path.length - (fishPlan(f).mode === "loop" ? 0 : 1) ? `  stop ${p[2]}s` : ""), p[0] + px(9), p[1] - px(6));
     });
   }
 
@@ -2219,18 +2275,57 @@ function renderProps() {
 
 function renderFishProps(p, it) {
   const f = it.fish;
-  const speed = el("input", { type: "range", min: 50, max: 900, step: 10, value: f.speed,
-    on: { input: e => { if (!liveBefore) liveBefore = snapshot(); f.speed = +e.target.value; speedLbl.textContent = f.speed; redraw(); },
-      change: () => { if (liveBefore) { pendingBefore = liveBefore; liveBefore = null; endChange(); } } } });
+  const ferry = f.mode === "ferry";
+  const speed = el("input", { type: "range", min: 20, max: 1500, step: 10, value: f.speed,
+    on: { input: e => { if (!liveBefore) liveBefore = snapshot(); f.speed = +e.target.value; speedLbl.textContent = f.speed; showTimes(); redraw(); },
+      change: () => { if (liveBefore) { pendingBefore = liveBefore; liveBefore = null; endChange(); } renderProps(); } } });
   const speedLbl = el("span", {}, String(f.speed));
+  const times = el("p", { className: "hint" });
+  const showTimes = () => {
+    const t = fishTimes(f), r = v => Math.round(v * 10) / 10;
+    times.textContent = f.path.length < 2 ? "Add path points to see how long the trip takes."
+      : `Path ${Math.round(t.len)} px. One way: ${r(t.oneWay)} s` + (t.stops ? ` (with ${r(t.stops)} s of stops)` : "") + ". " +
+        (t.mode === "loop" ? `Once round, with the wait at the start: ${r(t.cycle)} s.`
+          : t.mode === "ferry" ? "It goes when someone gets on."
+          : `There and back, with the waits: ${r(t.cycle)} s.`) +
+        " Two fish with the same there-and-back time stay in step all round.";
+  };
+  showTimes();
+  // one-way trip time in seconds -> the speed that gives it (stops don't change speed)
+  const setTrip = v => {
+    const t = fishTimes(f), moving = v - t.stops;
+    if (!(moving > 0) || !t.len) return;
+    f.speed = Math.round(Math.min(5000, Math.max(5, t.len / moving)) * 10) / 10;
+  };
+  const pt = sel.t === "pt" && sel.fish === it ? sel.i : -1;
+  const middle = pt > 0 && (fishPlan(f).mode === "loop" || pt < f.path.length - 1);
   p.append(
-    el("div", { className: "row" }, el("label", {}, "Speed"), speed, speedLbl),
     el("div", { className: "row" }, el("label", {}, "Path"),
       el("select", { on: { change: e => change(() => { f.mode = e.target.value; }) } },
         el("option", { value: "pingpong", selected: f.mode === "pingpong" }, "Back and forth"),
-        el("option", { value: "loop", selected: f.mode === "loop" }, "Loop around"))),
+        el("option", { value: "loop", selected: f.mode !== "pingpong" && !ferry }, "Loop around"),
+        el("option", { value: "ferry", selected: ferry }, "Ferry: waits for a rider"))),
+    ferry ? el("p", { className: "hint" }, "Waits at the start until someone stands on it, then swims to the end and waits there for a rider to take back. No timing needed.") : "",
+    el("div", { className: "row" }, el("label", {}, "Speed"), speed, speedLbl),
+    el("div", { className: "row" }, el("label", {}, "Trip"), numInput(fishTimes(f).oneWay, setTrip, 0.5),
+      el("span", { className: "hint", style: "margin:0" }, "sec one way (sets the speed)")),
+    times,
     el("div", { className: "row" }, el("label", {}, "Wait"), numInput(f.pause || 0, v => { f.pause = Math.max(0, v); }, 0.1),
-      el("span", { className: "hint", style: "margin:0" }, "sec at the ends")),
+      el("span", { className: "hint", style: "margin:0" }, ferry ? "sec after someone gets on" : "sec at the ends")),
+    ferry
+      ? el("div", { className: "row" }, el("label", {}, "Go home"), numInput(f.home || 0, v => { f.home = Math.max(0, v); if (!f.home) delete f.home; }, 1),
+          el("span", { className: "hint", style: "margin:0" }, (f.home ? "sec empty at the end, then back to the start" : "0 = stays at the end until someone gets on")))
+      : el("div", { className: "row" }, el("label", {}, "Delay"), numInput(f.delay || 0, v => { f.delay = Math.max(0, v); if (!f.delay) delete f.delay; }, 0.5),
+          el("span", { className: "hint", style: "margin:0" }, "sec it waits before it first sets off")),
+    ferry ? el("div", { className: "row" }, el("label", { className: "chk" },
+      el("input", { type: "checkbox", checked: !!f.getOff, on: { change: e => change(() => { if (e.target.checked) f.getOff = true; else delete f.getOff; }) } }),
+      "Riders must get off before it leaves again")) : "",
+    ferry && f.getOff ? el("p", { className: "hint" }, "After each trip it won't leave again until whoever rode it has landed on something else (hopping on the spot doesn't count), so you can't just stand on it and ride back and forth.") : "",
+    middle
+      ? el("div", { className: "row" }, el("label", {}, `Point ${pt + 1}`), numInput(f.path[pt][2] || 0, v => {
+          const q = f.path[pt]; if (v > 0) q[2] = Math.round(v * 10) / 10; else q.length = 2; }, 0.5),
+          el("span", { className: "hint", style: "margin:0" }, "sec it stops here (0 = swims past)"))
+      : el("p", { className: "hint" }, "To make it stop somewhere along the way, click one of its middle path points and give it a stop time."),
     el("div", { className: "row" }, el("label", { className: "chk" },
       el("input", { type: "checkbox", checked: f.flip !== false, on: { change: e => change(() => { f.flip = e.target.checked; }) } }),
       "Turn around to face where it swims")),
@@ -2243,7 +2338,7 @@ function renderFishProps(p, it) {
       } } }, tool === "fish" ? "Done adding points" : "Add path points"),
       el("button", { on: { click: () => change(() => { f.path = [f.path[0]]; it.fish = f; }) } }, "Clear path")),
     el("p", { className: "hint" }, `${f.path.length} point${f.path.length === 1 ? "" : "s"}. Players can stand on fish and jump up through them. ` +
-      "Repaint the fish in the sprite editor (object \"fish\")."),
+      "Space previews all the fish swimming (a ferry as if someone always gets on). Repaint the fish in the sprite editor (object \"fish\")."),
   );
 }
 let liveBefore = null;  // undo snapshot taken when the speed slider starts moving

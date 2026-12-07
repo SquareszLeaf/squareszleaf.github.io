@@ -583,7 +583,7 @@
     // events don't know about:
     //   starts    [[x,y] x4]             where p1..p4 start (otherwise the game's random spot)
     //   teleports [{a:[x,y], b:[x,y]}]   teleporter pairs, one picked per round ([] = no teleporters)
-    //   fish      [{uid, path:[[x,y]..], speed, mode:"loop"|"pingpong", pause, flip}]
+    //   fish      [{uid, path:[[x,y(,stop)]..], speed, mode:"loop"|"pingpong"|"ferry", pause, delay, home, getOff, flip}]
     //             fish are jump-through platforms that swim along their path
     // Open the game with ?testmap=map4 and whichever map you pick in the menu opens map4 instead.
     const mapExtras = {};
@@ -640,15 +640,10 @@
         for (const f of extras.fish || []) {
             const inst = runtime.GetInstanceByUID(f.uid);
             if (!inst || !f.path || f.path.length < 2) continue;
-            const pts = f.path.slice();
-            if (f.mode !== "pingpong") pts.push(pts[0]);  // loop back to the start
-            const cum = [0];
-            for (let i = 1; i < pts.length; i++)
-                cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-            const len = cum[cum.length - 1];
-            if (len <= 0) continue;
-            round.fish.push({ inst, pts, cum, len, speed: Math.max(1, f.speed || 250), pingpong: f.mode === "pingpong",
-                pause: Math.max(0, f.pause || 0), flip: f.flip !== false, w: Math.abs(inst.GetWorldInfo().GetWidth()) });
+            const plan = fishPlan(f);
+            if (plan.len <= 0) continue;
+            round.fish.push({ inst, plan, flip: f.flip !== false, w: Math.abs(inst.GetWorldInfo().GetWidth()),
+                ferry: plan.mode === "ferry" ? { at: 0, leg: null, t: 0, board: null, idle: 0, last: null, wait: new Set() } : null });
         }
         placeStarts(runtime);
     }
@@ -665,29 +660,111 @@
         });
     }
 
-    function pointAt(f, d) {
+    // Fish movement (tools/map-editor.html has the same code, for its preview and trip times).
+    //   mode     "pingpong" back and forth, "loop" round and back to the start, "ferry": waits at
+    //            either end until someone stands on it, then swims to the other end
+    //   speed    px/s;  pause: seconds it waits at the ends (ferry: after someone gets on)
+    //   path     [[x, y, stop?]...]: a 3rd number on a middle point = seconds it stops there
+    //   delay    seconds it waits at the start when the round begins (to line fish up with each other)
+    //   home     ferry only: seconds it waits empty at the far end before swimming home (0 = never)
+    //   getOff   ferry only: after a trip it won't leave again until everyone who rode it has landed on
+    //            something else (no riding it back and forth, and hopping in place doesn't count)
+    function fishPlan(f) {
+        const mode = f.mode === "pingpong" || f.mode === "ferry" ? f.mode : "loop";  // (no mode = loop, as before)
+        const pts = mode === "loop" ? [...f.path, f.path[0]] : f.path;
+        const cum = [0];
+        for (let i = 1; i < pts.length; i++)
+            cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+        const len = cum[cum.length - 1];
+        const speed = Math.max(1, f.speed || 250);
+        const stopAt = i => (i > 0 && i < pts.length - 1 && pts[i][2] > 0 ? +pts[i][2] : 0);
+        const leg = dir => {  // start -> end (1) or back (-1): moving and stopping steps
+            const order = pts.map((_, i) => i);
+            if (dir < 0) order.reverse();
+            const steps = [];
+            for (let k = 1; k < order.length; k++) {
+                const a = order[k - 1], b = order[k], dist = Math.abs(cum[b] - cum[a]);
+                if (dist > 0) steps.push({ dur: dist / speed, d0: cum[a], d1: cum[b] });
+                if (k < order.length - 1 && stopAt(b)) steps.push({ dur: stopAt(b), d0: cum[b], d1: cum[b] });
+            }
+            return steps;
+        };
+        const fwd = leg(1), back = mode === "loop" ? [] : leg(-1);
+        return { mode, pts, cum, len, fwd, back, pause: Math.max(0, f.pause || 0), delay: Math.max(0, f.delay || 0),
+            home: Math.max(0, f.home || 0), getOff: !!f.getOff, tf: legTime(fwd), tb: legTime(back) };
+    }
+    function legTime(steps) { return steps.reduce((s, x) => s + x.dur, 0); }
+    function legAt(steps, t) {
+        for (const s of steps) {
+            if (t < s.dur) return s.d0 + (s.d1 - s.d0) * (t / s.dur);
+            t -= s.dur;
+        }
+        return steps.length ? steps[steps.length - 1].d1 : 0;
+    }
+    // distance along the path at time t (seconds since the round started), for fish that don't wait for
+    // riders (a ferry in the editor's preview: as if someone always got on)
+    function fishDistanceAt(p, t) {
+        t -= p.delay;
+        if (t <= 0 || p.len <= 0) return 0;
+        if (p.mode === "loop") {
+            const u = t % (p.pause + p.tf);
+            return u < p.pause ? 0 : legAt(p.fwd, u - p.pause);
+        }
+        if (p.mode === "ferry") {  // get on (pause), swim, get on at the other end, swim back
+            const u = t % (2 * p.pause + p.tf + p.tb);
+            if (u < p.pause) return 0;
+            if (u < p.pause + p.tf) return legAt(p.fwd, u - p.pause);
+            if (u < 2 * p.pause + p.tf) return p.len;
+            return legAt(p.back, u - 2 * p.pause - p.tf);
+        }
+        const u = t % (p.tf + p.pause + p.tb + p.pause);
+        if (u < p.tf) return legAt(p.fwd, u);
+        if (u < p.tf + p.pause) return p.len;
+        if (u < p.tf + p.pause + p.tb) return legAt(p.back, u - p.tf - p.pause);
+        return 0;
+    }
+    function pathPoint(p, d) {
         let i = 1;
-        while (i < f.cum.length - 1 && f.cum[i] < d) i++;
-        const a = f.pts[i - 1], b = f.pts[i];
-        const seg = f.cum[i] - f.cum[i - 1] || 1;
-        const t = Math.min(1, Math.max(0, (d - f.cum[i - 1]) / seg));
+        while (i < p.cum.length - 1 && p.cum[i] < d) i++;
+        const a = p.pts[i - 1], b = p.pts[i];
+        const seg = p.cum[i] - p.cum[i - 1] || 1;
+        const t = Math.min(1, Math.max(0, (d - p.cum[i - 1]) / seg));
         return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
     }
 
-    // distance along the path at time t (seconds since the round started)
-    function fishDistance(f, t) {
-        const travel = f.len / f.speed;
-        if (!f.pingpong) {
-            const cycle = travel + f.pause;
-            const u = t % cycle;
-            return u < f.pause ? 0 : (u - f.pause) * f.speed;
+    // a ferry: docked at an end until someone stands on it for `pause` seconds, then off it goes
+    function ferryDistance(f, riders, now) {
+        const p = f.plan, st = f.ferry;
+        const dt = st.last === null ? 0 : Math.max(0, now - st.last);
+        st.last = now;
+        if (st.leg) {
+            st.t += dt;
+            const steps = st.leg === 1 ? p.fwd : p.back;
+            if (st.t < legTime(steps)) return legAt(steps, st.t);
+            st.at = st.leg === 1 ? 1 : 0;
+            st.leg = null; st.board = null; st.idle = 0;
+            // getOff: whoever rode it has to land somewhere else before it leaves again
+            st.wait = new Set(p.getOff ? riders.filter(r => r.plat._IsOnFloor() === f.inst).map(r => r.inst) : []);
         }
-        const cycle = 2 * (travel + f.pause);
-        const u = t % cycle;
-        if (u < travel) return u * f.speed;
-        if (u < travel + f.pause) return f.len;
-        if (u < 2 * travel + f.pause) return f.len - (u - travel - f.pause) * f.speed;
-        return 0;
+        const aboard = riders.some(r => r.plat._lastFloorObject === f.inst && r.plat._IsOnFloor() === f.inst);
+        if (st.wait.size) for (const r of riders) {
+            const fl = r.plat._IsOnFloor();
+            if (fl && fl !== f.inst) st.wait.delete(r.inst);
+        }
+        for (const i of st.wait) if (i.IsDestroyed()) st.wait.delete(i);
+        if (aboard && st.wait.size) {
+            st.idle = 0;
+            st.board = null;
+        } else if (aboard) {
+            st.idle = 0;
+            st.board = (st.board === null ? p.pause : st.board) - dt;
+            if (st.board <= 0) { st.leg = st.at === 0 ? 1 : -1; st.t = 0; }
+        } else {
+            st.board = null;
+            st.idle += dt;
+            if (st.at === 1 && p.home > 0 && st.idle >= p.home) { st.leg = -1; st.t = 0; }  // go home empty
+        }
+        return st.at === 1 ? p.len : 0;
     }
 
     function tickMap(runtime, now) {
@@ -713,7 +790,7 @@
         const riders = round.fish.length ? fishRiders(runtime) : [];
         for (const f of round.fish) {
             if (f.inst.IsDestroyed()) continue;
-            const [x, y] = pointAt(f, fishDistance(f, t));
+            const [x, y] = pathPoint(f.plan, f.ferry ? ferryDistance(f, riders, now) : fishDistanceAt(f.plan, t));
             const wi = f.inst.GetWorldInfo();
             const ox = wi.GetX(), oy = wi.GetY();
             const dx = x - ox;
