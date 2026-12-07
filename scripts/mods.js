@@ -1180,6 +1180,7 @@
     //    and up with KICK_UP of your jump strength (the slide speed isn't added). For KICK_LOCK seconds
     //    you're pushed away from the wall even if you hold towards it, so the kick doesn't get cancelled
     //  - while stuck, your skin leans TILT degrees away from the wall
+    //  - kicking off puffs the game's jump particles (kickDust)
     //  - pressing jump just before you reach the wall (JUMP_BUFFER) still kicks you off when you get there
     //  - you have to hang on for MIN_STICK seconds before you can kick off; a jump pressed sooner waits for it
     //  - let go of the wall (move away from it, or slide off its end) and you can still kick off it for
@@ -1201,6 +1202,20 @@
             for (const w of walls) if (engine.TestRectOverlap(rect, w)) return side;
         }
         return 0;
+    }
+
+    // the game's jump particles, at the player's feet on the wall's side and puffing away from the wall
+    // (like a normal jump, none while the star animation plays)
+    function kickDust(runtime, p, name, side) {
+        const cls = runtime.GetObjectClassByName("jump_part");
+        const layer = runtime.GetMainRunningLayout().GetLayerByName("game");
+        const skin = skinOf(runtime, p, name);
+        if (!cls || !layer || !skin || C3.Plugins.Sprite.Cnds.IsAnimPlaying.call(skin.GetSdkInstance(), "star")) return;
+        const b = p.GetWorldInfo().GetBoundingBox();
+        const dust = runtime.CreateInstance(cls, layer, side < 0 ? b.getLeft() : b.getRight(), b.getBottom() - b.height() * 0.2);
+        const wi = dust.GetWorldInfo();
+        wi.SetAngle(side < 0 ? 0 : Math.PI);
+        wi.SetBboxChanged();
     }
 
     function tickClimb(runtime, now) {
@@ -1247,6 +1262,7 @@
                     plat._simJump = false;  // (so the platform doesn't also try its own jump)
                     c.lockUntil = now + KICK_LOCK; c.lockSide = kickSide; c.pressAt = -1;
                     c.side = 0; c.grabSide = 0; c.leftAt = -1; c.sliding = false;
+                    kickDust(runtime, p, name, kickSide);
                     continue;
                 }
                 if (side && plat._GetVectorY() >= 0) {  // stuck: slide
