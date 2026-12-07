@@ -402,7 +402,7 @@ def fix_instances(p):
 
 def asset(req, png_bytes=None):
     """One call for everything the editor does with imported pictures.
-    req: {"action": "new" | "update" | "image", "name": ..., "mode"?: ..., "poly"?: [...]}"""
+    req: {"action": "new" | "update" | "image", "name": ..., "mode"?: ..., "poly"?: [...], "pixel"?: bool}"""
     return asset_many([(req, png_bytes)])[0]
 
 
@@ -423,7 +423,31 @@ def asset_many(reqs):
             raise ValueError("there's already a picture called " + name)
     out = [_asset_one(p, ids, req, png, name) for (req, png), name in zip(reqs, names)]
     dump(raw)
+    pixel = set(pixel_art())
+    for (req, _), name in zip(reqs, names):
+        if "pixel" in req:
+            (pixel.add if req["pixel"] else pixel.discard)(name)
+    if pixel != set(pixel_art()):
+        save_pixel_art(pixel)
     return out
+
+
+# pictures drawn with sharp pixels in the game (no blur when scaled): scripts/mods.js section 14
+PIXEL_ART = os.path.join(ROOT, "images", "pixel_art.json")
+
+
+def pixel_art():
+    try:
+        with open(PIXEL_ART) as f:
+            return [n for n in json.load(f) if isinstance(n, str) and ASSET_NAME_RE.match(n)]
+    except (OSError, ValueError):
+        return []
+
+
+def save_pixel_art(names):
+    with open(PIXEL_ART, "w") as f:
+        json.dump(sorted(names), f, indent=1)
+        f.write("\n")
 
 
 def _asset_one(p, ids, req, png_bytes, name):

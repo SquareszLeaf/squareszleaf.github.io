@@ -20,6 +20,7 @@
 // 11. Climb walls        - stick to them, slide down slowly, jump off them
 // 12. Settings extras    - a 300 second TIME option, and MAP: RANDOM (RESTART picks another map)
 // 13. Extra maps         - the EXTRA MAPS page: every map made in the map editor that isn't an island
+// 14. Pixel art          - pictures ticked "Pixel art" in the map editor are drawn with sharp pixels (no blur)
 {
     const C3 = self.C3;
     const T = self.TagModTables;
@@ -1465,6 +1466,40 @@
 
         return { open, close };
     })();
+
+    // ---------------------------------------------------------------- 14. Pixel art
+    // images/pixel_art.json (written by the map editor): names of imported pictures (images/asset_<name>.png)
+    // to draw with nearest-neighbour sampling, so scaled-up pixel art stays sharp instead of blurry.
+    // The engine smooths every texture (the project's sampling is "trilinear"); this picks "nearest"
+    // for just these pictures when their texture is made, and fixes any already made before the list arrived.
+    {
+        let pixelUrls = new Set();
+        const seen = new Map();  // url -> ImageAsset
+        const isPixel = url => pixelUrls.has(String(url).replace(/^.*?(images\/)/, "$1"));
+        const origLoad = C3.ImageAsset.prototype.LoadStaticTexture;
+        C3.ImageAsset.prototype.LoadStaticTexture = function (renderer, opts) {
+            const url = this.GetURL();
+            seen.set(url, this);
+            if (isPixel(url)) opts = Object.assign({}, opts, { sampling: "nearest" });
+            return origLoad.call(this, renderer, opts);
+        };
+        const sharpen = tex => {  // a texture that's already on the graphics card
+            const gl = tex && tex._renderer && tex._renderer._gl;
+            if (!gl || !tex._texture || tex._sampling === "nearest") return;
+            tex._sampling = "nearest";
+            gl.bindTexture(gl.TEXTURE_2D, tex._texture);
+            tex._SetTextureParameters(gl);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            tex._renderer._ResetLastTexture();  // (as the engine does after binding one itself)
+        };
+        fetch("images/pixel_art.json", nocache)
+            .then(r => (r.ok ? r.json() : []))
+            .then(names => {
+                pixelUrls = new Set(names.map(n => `images/asset_${n}.png`));
+                for (const [url, asset] of seen) if (isPixel(url)) sharpen(asset._webglTexture);
+            })
+            .catch(() => {});
+    }
 
     // ---------------------------------------------------------------- per-tick hook
     let warned = false;

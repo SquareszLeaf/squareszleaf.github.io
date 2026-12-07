@@ -26,6 +26,8 @@ Opens the map editor at http://localhost:5501/tools/map-editor.html.
   so one sheet of rocks can become 30 pictures. **Find pieces** boxes every separate thing for you (it needs a see-through
   or plain one-colour background; **Remove background** makes a plain one see-through). No boxes = the whole picture.
   Changing the collision mode or hitbox changes every copy of that picture on every map.
+  Tick **Pixel art** (when importing, or on the picture afterwards) for pixel art: the game scales it up with sharp
+  square pixels instead of blurring it (the list is `images/pixel_art.json`; `scripts/mods.js` section 14 does it).
 - **Gate**: a striped wall only one side can run through. **Chasers** (orange, whoever is "it"; in crown mode everyone
   without the crown) or **Runners** (teal, everyone else). Pick who in the tool options or on a selected gate.
   The objects come from `python3 tools/add_gates.py`; `scripts/mods.js` section 10 does the rest.

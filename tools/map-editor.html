@@ -133,6 +133,8 @@
       <span class="spacer"></span>
       <span id="cropNameWrap"><label>Name</label> <input type="text" id="cropName" spellcheck="false"></span>
       <select id="cropMode"></select>
+      <label class="chk" id="cropPixelWrap" title="Scale it up with hard square pixels instead of smoothing (blurring) them">
+        <input type="checkbox" id="cropPixel"> Pixel art</label>
     </div>
     <div class="row">
       <span class="hint" id="cropCount" style="margin:0"></span>
@@ -231,6 +233,7 @@ function setStatus(text, cls = "") { const s = $("#status"); s.textContent = tex
 let P = null;            // data.json "project" array
 let types = [];          // per object type: { i, name, anims, tiled }
 const typeByName = {};
+let pixelArt = new Set();  // pictures drawn with sharp pixels (images/pixel_art.json, scripts/mods.js section 14)
 let templates = {};      // type index -> an existing instance to copy
 let nextUid = 1;
 
@@ -264,7 +267,9 @@ async function loadProject() {
     for (const inst of L[10]) maxUid = Math.max(maxUid, inst[2] + 1);
   }
   nextUid = Math.max(nextUid, maxUid);  // (reloading mid-edit must not reuse ids of unsaved objects)
+  pixelArt = new Set(await fetch("../images/pixel_art.json", { cache: "no-store" }).then(r => (r.ok ? r.json() : [])).catch(() => []));
 }
+const isPixelArt = t => /^asset_/.test(t.name) && pixelArt.has(t.name.replace(/^asset_/, ""));
 const mapNames = () => P[5].map(L => L[0]).filter(n => /^map/.test(n));
 
 // ============================================================ images
@@ -683,7 +688,8 @@ function drawInstance(it) {
     ctx.fillText("★", lx + aw / 2, ly + ah / 2 + r * 0.05);
   } else if (t.anims) {
     const c = frameCanvas(typeFrame(t, pp[1], pp[2] | 0));
-    if (c) ctx.drawImage(c, lx, ly, aw, ah);
+    if (c && isPixelArt(t)) { ctx.imageSmoothingEnabled = false; ctx.drawImage(c, lx, ly, aw, ah); ctx.imageSmoothingEnabled = true; }
+    else if (c) ctx.drawImage(c, lx, ly, aw, ah);
     else { ctx.fillStyle = "#ffffff22"; ctx.fillRect(lx, ly, aw, ah); }
   } else if (t.tiled) {
     const c = frameCanvas(t.tiled);
@@ -1702,6 +1708,11 @@ function modeSelect(ti, after) {
   return el("select", { on: { change: e => setAssetMode(ti, e.target.value).then(after) } },
     ...Object.entries(ASSET_MODES).map(([k, v]) => el("option", { value: k, selected: k === assetMode(types[ti]) }, v)));
 }
+function pixelCheck(ti, after) {
+  return el("label", { className: "chk", title: "Scale it up with hard square pixels instead of smoothing (blurring) them, for pixel art" },
+    el("input", { type: "checkbox", checked: isPixelArt(types[ti]), on: { change: e => setAssetPixel(ti, e.target.checked).then(after) } }),
+    "Pixel art (sharp pixels, no blur)");
+}
 function renderAssetOptions(opts) {
   const list = assetTypes();
   if (!list.includes(assetState.ti)) assetState.ti = list.length ? list[0] : -1;
@@ -1728,6 +1739,7 @@ function renderAssetOptions(opts) {
       el("div", {}, el("div", { className: "hint", style: "margin:0" }, `${f.w}×${f.h} px`),
         el("button", { style: "margin-top:4px", on: { click: () => { assetFileFor = assetLabel(ti); $("#assetFile").click(); } } }, "Replace picture…"))),
     el("div", { className: "row" }, el("label", {}, "Players"), modeSelect(ti, renderTools)),
+    el("div", { className: "row" }, pixelCheck(ti, renderTools)),
     el("div", { className: "row" },
       el("button", { disabled: assetMode(types[ti]) === "none", title: "Shape what players bump into", on: { click: () => openHitbox(ti) } }, "Edit hitbox…"),
       el("label", { className: "chk" }, el("input", { type: "checkbox", checked: showHitboxes,
@@ -1773,7 +1785,7 @@ async function openCrop(file, replacing) {
     + "drag its edges to resize, right-click it (or Delete) to remove it. No boxes = the whole picture."
     + (replacing ? " Replacing uses the selected box." : "");
   $("#cropName").value = guess;
-  $("#cropNameWrap").hidden = $("#cropMode").hidden = !!replacing;
+  $("#cropNameWrap").hidden = $("#cropMode").hidden = $("#cropPixelWrap").hidden = !!replacing;
   $("#cropMode").replaceChildren(...Object.entries(ASSET_MODES).map(([v, l]) => el("option", { value: v, selected: v === "solid" }, l)));
   $("#cropBgWrap").style.display = !crop.bg || crop.bg.clear ? "none" : "";  // only for a plain coloured background
   $("#cropModal").hidden = false;
@@ -1930,7 +1942,7 @@ function cropPiece(b) {
     }
     x.putImageData(img, 0, 0);
   }
-  const k = Math.min(1, 2048 / b.w, 2048 / b.h);
+  const k = Math.min(1, CROP_MAX_SIDE / b.w, CROP_MAX_SIDE / b.h);  // (the server takes up to 4096)
   if (k >= 1) return c;
   const s = el("canvas", { width: Math.round(b.w * k), height: Math.round(b.h * k) });
   s.getContext("2d").drawImage(c, 0, 0, s.width, s.height);
@@ -1942,7 +1954,7 @@ async function canvasB64(c) {
 }
 async function cropImport() {
   const whole = { x: 0, y: 0, w: crop.src.width, h: crop.src.height };
-  const replacing = crop.replacing, mode = $("#cropMode").value;
+  const replacing = crop.replacing, mode = $("#cropMode").value, pixel = $("#cropPixel").checked;
   const boxes = replacing ? [crop.boxes[crop.sel] || (crop.boxes.length === 1 ? crop.boxes[0] : whole)]
     : crop.boxes.length ? crop.boxes.slice() : [whole];
   const names = replacing ? [replacing] : cropNames(boxes.length);
@@ -1954,7 +1966,7 @@ async function cropImport() {
   try {
     const reqs = await Promise.all(pieces.map(async (c, i) => {
       const req = { action: replacing ? "image" : "new", name: names[i], png: await canvasB64(c) };
-      if (!replacing) { req.mode = mode; req.poly = autoHitbox(c, 0.5, 0.5); }
+      if (!replacing) { req.mode = mode; req.poly = autoHitbox(c, 0.5, 0.5); req.pixel = pixel; }
       return req;
     }));
     await assetCall({ pieces: reqs });
@@ -2038,6 +2050,12 @@ async function cropImport() {
     }
   }, true);
   addEventListener("resize", () => cropDraw());
+}
+async function setAssetPixel(ti, on) {
+  try { await assetCall({ action: "update", name: assetLabel(ti), pixel: on });
+    setStatus(`${assetLabel(ti)}: ${on ? "sharp pixels" : "smooth"}`, "ok"); }
+  catch (e) { setStatus("Couldn't change it: " + e.message, "bad"); }
+  redraw();
 }
 async function setAssetMode(ti, mode) {
   try { await assetCall({ action: "update", name: assetLabel(ti), mode }); setStatus(`${assetLabel(ti)}: ${ASSET_MODES[mode]}`, "ok"); }
@@ -2229,6 +2247,7 @@ function renderProps() {
     const ti = it.inst[1];
     p.append(el("p", { className: "hint" }, assetLabel(ti)),
       el("div", { className: "row" }, el("label", {}, "Players"), modeSelect(ti, () => {})),
+      el("div", { className: "row" }, pixelCheck(ti, () => { renderProps(); redraw(); })),
       el("div", { className: "row" }, el("button", { disabled: assetMode(types[ti]) === "none", on: { click: () => openHitbox(ti) } }, "Edit hitbox…")));
   }
   p.append(
