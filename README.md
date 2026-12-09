@@ -71,7 +71,6 @@ Every map that isn't one of the 4 islands goes on the **EXTRA MAPS** page (the b
 To add one: in the map editor click **New map…**, name it (like `map_parkour1`), click empty space for the map settings,
 type a **Title**, build it and **Save**. Saving also takes the picture shown on the page (`maps/<map>.png`). Untick
 **Show on the EXTRA MAPS page** to hide one you're still working on. An extra map has no teleporters unless you add some.
-`map_test` ("TEST MAP") is a map to try things out on.
 The button comes from `python3 tools/add_extra_maps.py`; the page is `scripts/mods.js` section 13.
 
 ## Mods
