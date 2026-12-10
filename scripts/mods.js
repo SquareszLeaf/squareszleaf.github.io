@@ -344,6 +344,8 @@
         dodger: { turnEvery: [0.7, 1.4], turnChance: 0.8, pauseChance: 0.15, jumpEvery: [0.5, 1.5] },
         runner: { turnEvery: [2.5, 4.5], turnChance: 0.3, pauseChance: 0, jumpEvery: [0.8, 2.0] },
     };
+    const STUCK_SPEED = 40;  // px/s: moving slower than this while trying to run counts as walking into a wall
+    const STUCK_TIME = 0.15; // seconds of that before the clone turns around
     const cloneStates = new WeakMap();  // clone inst -> { role, dir, nextTurn, nextJump, lastX, stuckFor }
     const bursts = {};                  // player name -> { at, count } for the current clone pickup
     const pendingSmoke = [];            // delayed second puff: { at, x, y }
@@ -484,10 +486,12 @@
                 const x = p.GetWorldInfo().GetX();
                 const moving = c.dir === 0 || c.dir === 1;
 
-                // walked into a wall: turn around
-                c.stuckFor = moving && Math.abs(x - c.lastX) < 0.5 ? c.stuckFor + 1 : 0;
+                // walked into a wall: turn around. Measured in time, not frames: on a fast screen a clone
+                // that's slowing down to turn moves under a pixel a frame for several frames
+                const dt = runtime.GetDt(p);
+                c.stuckFor = moving && dt > 0 && Math.abs(x - c.lastX) < STUCK_SPEED * dt ? c.stuckFor + dt : 0;
                 c.lastX = x;
-                if (c.stuckFor > 8) {
+                if (c.stuckFor > STUCK_TIME) {
                     setDir(runtime, p, name, c, 1 - c.dir);
                     c.stuckFor = 0;
                     c.nextTurn = now + rand(...r.turnEvery);
@@ -504,8 +508,11 @@
                     c.nextTurn = now + rand(...r.turnEvery);
                 }
 
+                const plat = p.GetBehaviorSdkInstanceFromCtor(C3.Behaviors.Platform);
+                // steer it ourselves every tick instead of relying on the game's "MOVE = 0/1" events
+                if (plat && c.dir === 0) plat._simLeft = true;
+                else if (plat && c.dir === 1) plat._simRight = true;
                 if (now >= c.nextJump) {
-                    const plat = p.GetBehaviorSdkInstanceFromCtor(C3.Behaviors.Platform);
                     if (plat) plat._SimulateControl(2);
                     c.nextJump = now + rand(...r.jumpEvery);
                 }
@@ -1174,7 +1181,8 @@
 
     // ---------------------------------------------------------------- 11. Climb walls
     // climb_wall is a solid wall (tools/add_climb_wall.py). A player in the air touching its side sticks:
-    //  - still rising when you hit it: you keep half that upward speed, then stick
+    //  - still rising when you hit it: you keep half that upward speed, then stick (not when you're coming
+    //    back to a wall you just kicked off: that rise is the kick's boost, so you keep all of it)
     //  - then you slide down, speeding up but never past a limit: SLIDE_MAX * (1 - e^(-t / SLIDE_TAU))
     //  - pressing jump (a new press, not a held key) kicks you off: away from the wall at full run speed
     //    and up with KICK_UP of your jump strength (the slide speed isn't added). For KICK_LOCK seconds
@@ -1184,12 +1192,14 @@
     //  - pressing jump just before you reach the wall (JUMP_BUFFER) still kicks you off when you get there
     //  - you have to hang on for MIN_STICK seconds before you can kick off; a jump pressed sooner waits for it
     //  - let go of the wall (move away from it, or slide off its end) and you can still kick off it for
-    //    LEAVE_GRACE seconds afterwards: same kick, away from the wall you just left
+    //    LEAVE_GRACE seconds afterwards: same kick, away from the wall you just left (only if you'd held on
+    //    for MIN_STICK: kicking off and touching the wall again on the way doesn't give a second kick)
     // Speed / jump powerups make the kick stronger too, since it uses your current run speed and jump.
-    const SLIDE_MAX = 500, SLIDE_TAU = 0.4, KICK_UP = 0.9, KICK_LOCK = 0.2, TILT = 35;
+    const SLIDE_MAX = 500, SLIDE_TAU = 0.4, KICK_UP = .9, KICK_LOCK = 0.2, TILT = 35;
     const JUMP_BUFFER = 0.12;  // a jump pressed this long before touching the wall still counts
     const MIN_STICK = 0.1;     // seconds on the wall before you can kick off
     const LEAVE_GRACE = 0.2;   // seconds after letting go of the wall that a jump still kicks off it
+    const KICK_KEEP = 0.8;     // seconds after a kick that grabbing a wall keeps your full upward speed
     const climbStates = new WeakMap();  // player inst -> { side, since, sliding, jumpHeld, lockUntil, lockSide, lean }
 
     function wallSide(runtime, p, walls) {  // -1: climb wall on the left, 1: on the right, 0: none
@@ -1240,9 +1250,11 @@
                     else { plat._simRight = false; plat._simLeft = true; }
                 }
 
-                const side = onFloor ? 0 : wallSide(runtime, p, walls);
+                // (right after a kick you're still next to the wall for a frame or two: that isn't a new grab,
+                // otherwise letting go of it again would give you a second kick in mid-air)
+                const side = onFloor || now < c.lockUntil ? 0 : wallSide(runtime, p, walls);
                 if (onFloor) c.leftAt = -1;  // landed: no kicking off a wall you're no longer near
-                else if (!side && c.side) { c.lastSide = c.side; c.leftAt = now; }  // just let go of the wall
+                else if (!side && c.side && now - (c.grabAt ?? now) >= MIN_STICK) { c.lastSide = c.side; c.leftAt = now; }  // let go of a wall you were holding
                 if (!side) c.grabSide = 0;  // touching it again later is a new grab
                 c.side = side || 0;
                 if (!side) c.sliding = false;
@@ -1251,7 +1263,7 @@
                 if (!kickSide) continue;
                 if (side && c.grabSide !== side) {  // grabbed on (jumping up from the ground right next to the wall isn't a grab)
                     c.grabSide = side; c.sliding = false; c.grabAt = now;
-                    if (plat._GetVectorY() < 0 && now - (c.floorAt ?? -1) > 0.15) plat._SetVectorY(plat._GetVectorY() * 0.5);
+                    if (plat._GetVectorY() < 0 && now - (c.floorAt ?? -1) > 0.15 && now - (c.kickAt ?? -9) > KICK_KEEP) plat._SetVectorY(plat._GetVectorY() * 0.5);
                 }
                 // a jump pressed while on the wall (or just before grabbing it) that hasn't been used yet
                 const wantsJump = (c.pressAt ?? -1) >= c.grabAt - JUMP_BUFFER;
@@ -1260,7 +1272,7 @@
                     plat._SetVectorX(-kickSide * plat._GetMaxSpeed());
                     plat._SetVectorY(-plat._GetJumpStrength() * KICK_UP);
                     plat._simJump = false;  // (so the platform doesn't also try its own jump)
-                    c.lockUntil = now + KICK_LOCK; c.lockSide = kickSide; c.pressAt = -1;
+                    c.lockUntil = now + KICK_LOCK; c.lockSide = kickSide; c.pressAt = -1; c.kickAt = now;
                     c.side = 0; c.grabSide = 0; c.leftAt = -1; c.sliding = false;
                     kickDust(runtime, p, name, kickSide);
                     continue;
