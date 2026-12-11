@@ -994,6 +994,14 @@
     //                 runs out, the one with the most time loses (or wins, in crown mode).
     //  - No tagbacks: right after a tag, the player who just stopped being "it" can't get it straight
     //                 back for a second (a ring shows around them).
+    //  - Catch-up (points mode only): the further behind first place you are, the faster you run, easing
+    //    toward CATCHUP_MAX: speed x (1 + (CATCHUP_MAX - 1) * (1 - e^(-behind / CATCHUP_TAU))), "behind" being
+    //    seconds of points between you and first place (crown mode: the most crown time is first; normal tag:
+    //    the least time as "it" is). 10s behind is about x1.14, 30s x1.32, 60s x1.43. It goes on top of
+    //    whatever speed the game sets (powerups, stuns...), and your clones get it too.
+    // A map with a finish_flag on it (tools/add_finish.py, the tower map) is a crown race: it always
+    // plays in crown mode (the setting itself is left alone for the next map), and the crown holder
+    // touching the flag wins the round on the spot. Only the real player counts, not their clones.
     const MODE_VARS = { crown: 418230571906311, points: 418230571906312, noTagback: 418230571906313 };
     const VODA_SID = 149186097776654, TIMER_SID = 788414913525630, PLAYERS_COUNT_SID = 771156398002663;
     const TAGBACK_TIME = 1;           // seconds
@@ -1061,6 +1069,7 @@
         const layout = runtime.GetMainRunningLayout();
         if (!layout || !isMap(layout)) return;
         for (const k in MODE_VARS) modes[k] = varValue(runtime, MODE_VARS[k]) === 1;
+        if (finishFlags(runtime).length) modes.crown = true;  // a crown race
         game.itTime = [0, 0, 0, 0];
         game.lastTag = null;
         game.decided = false;
@@ -1075,6 +1084,62 @@
             t.GetWorldInfo().SetVisible(modes.points);
             t.GetSdkInstance()._SetText("");
         }
+    }
+
+    const CATCHUP_MAX = 1.5, CATCHUP_TAU = 30;  // speed limit, and seconds behind for ~63% of the way there
+    // The Platform behaviour's max speed: remember what the game sets, run at that times the player's catch-up.
+    // Reading it gives the game's value back, so events that read it and set it again don't stack it up.
+    const PlatProto = C3.Behaviors.Platform.Instance.prototype;
+    const origSetMax = PlatProto._SetMaxSpeed, origGetMax = PlatProto._GetMaxSpeed;
+    PlatProto._SetMaxSpeed = function (ms) {
+        this._rawMaxSpeed = ms;
+        origSetMax.call(this, ms * (this._catchUp || 1));
+    };
+    PlatProto._GetMaxSpeed = function () {
+        return this._rawMaxSpeed ?? origGetMax.call(this);
+    };
+    function setCatchUp(plat, m) {
+        const cur = plat._catchUp || 1;
+        if (Math.abs(cur - m) < 0.002) return;
+        if (plat._rawMaxSpeed === undefined) plat._rawMaxSpeed = origGetMax.call(plat) / cur;  // the speed the game gave it
+        plat._catchUp = m;
+        origSetMax.call(plat, plat._rawMaxSpeed * m);
+    }
+    function tickCatchUp(runtime) {
+        const n = playersInGame(runtime);
+        const times = game.itTime.slice(0, n);
+        const first = modes.crown ? Math.max(...times) : Math.min(...times);
+        PLAYERS.forEach((name, k) => {
+            const behind = modes.points && k < n ? Math.abs(first - game.itTime[k]) : 0;
+            const m = 1 + (CATCHUP_MAX - 1) * (1 - Math.exp(-behind / CATCHUP_TAU));
+            const cls = runtime.GetObjectClassByName(name);
+            for (const p of cls ? cls.GetInstances() : []) {
+                const plat = p.GetBehaviorSdkInstanceFromCtor(C3.Behaviors.Platform);
+                if (plat) setCatchUp(plat, m);
+            }
+        });
+    }
+
+    function finishFlags(runtime) {
+        const cls = runtime.GetObjectClassByName("finish_flag");
+        return cls ? cls.GetInstances() : [];
+    }
+
+    // the crown holder reached the flag: end the round now, with them as the winner (the game's own
+    // "time's up" events show the game-over screen for whoever is "it", which in crown mode says WIN)
+    function tickFinish(runtime) {
+        const flags = finishFlags(runtime);
+        if (!flags.length || game.decided) return;
+        const timerText = runtime.GetObjectClassByName("SpriteFont");
+        const clock = timerText && timerText.GetInstances()[0];
+        if (!clock || !clock.GetWorldInfo().IsVisible() || varValue(runtime, TIMER_SID) <= 0) return;
+        const it = varValue(runtime, VODA_SID);
+        const holder = it >= 1 && it <= 4 && realPlayer(runtime, it);
+        if (!holder) return;
+        const engine = runtime.GetCollisionEngine();
+        if (!flags.some(f => engine.TestOverlap(holder, f))) return;
+        game.decided = true;  // so points mode doesn't hand the win to someone else
+        eventVar(runtime, TIMER_SID).SetValue(0);
     }
 
     function playersInGame(runtime) {
@@ -1140,8 +1205,9 @@
     // gate_chaser / gate_runner are solid walls tagged "chaserpass" / "runnerpass" (tools/add_gates.py).
     // Every tick each player is told to ignore the tag for their side: chasers are whoever is "it"
     // (in crown mode: everyone without the crown), runners are everyone else. Clones follow their player.
+    // gate_crown ("crownpass") lets only whoever is "it" through, in any mode: the crown holder in crown mode.
     // Someone whose side changes while they're inside a gate can still walk out of it.
-    const GATE_TAGS = { gate_chaser: "chaserpass", gate_runner: "runnerpass" };
+    const GATE_TAGS = { gate_chaser: "chaserpass", gate_runner: "runnerpass", gate_crown: "crownpass" };
     const gateFilter = new WeakMap();  // player instance -> tags it currently ignores
 
     function startGates(runtime) {
@@ -1169,6 +1235,7 @@
             const own = (modes.crown ? !isIt : isIt) ? "chaserpass" : "runnerpass";
             for (const p of cls ? cls.GetInstances() : []) {
                 const tags = new Set([own]);
+                if (isIt) tags.add("crownpass");
                 for (const [g, tag] of gates) if (!tags.has(tag) && engine.TestOverlap(p, g)) tags.add(tag);
                 const str = [...tags].sort().join(" ");
                 if (gateFilter.get(p) !== str) {
@@ -1269,7 +1336,7 @@
                 const wantsJump = (c.pressAt ?? -1) >= c.grabAt - JUMP_BUFFER;
                 if (wantsJump && now - c.grabAt < MIN_STICK) plat._simJump = false;  // too soon: hold on, it'll fire at MIN_STICK
                 else if (wantsJump && !plat._IsIgnoreInput()) {
-                    plat._SetVectorX(-kickSide * plat._GetMaxSpeed());
+                    plat._SetVectorX(-kickSide * plat._maxSpeed);  // the speed you actually run at (catch-up included)
                     plat._SetVectorY(-plat._GetJumpStrength() * KICK_UP);
                     plat._simJump = false;  // (so the platform doesn't also try its own jump)
                     c.lockUntil = now + KICK_LOCK; c.lockSide = kickSide; c.pressAt = -1; c.kickAt = now;
@@ -1549,7 +1616,9 @@
             tickArrow(runtime);
             tickShieldFade(runtime);
             tickMap(runtime, now);
+            tickFinish(runtime);
             tickModes(runtime);
+            tickCatchUp(runtime);
             tickGates(runtime);
             tickClimb(runtime, now);
         } catch (err) {

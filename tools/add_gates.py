@@ -4,9 +4,11 @@
 
   gate_chaser  - only the chasers get through (whoever is "it"; in crown mode, everyone without the crown)
   gate_runner  - only the runners get through (everyone not "it"; in crown mode, the crown holder)
+  gate_crown   - only whoever is "it" gets through, in any mode (in crown mode: the crown holder).
+                 The tower map's finish room is behind these.
 
-Both are striped, see-through tiled walls with a Solid behaviour. Each has a solid tag
-("chaserpass" / "runnerpass"); scripts/mods.js (section 10) tells every player which tag to ignore.
+All are striped, see-through tiled walls with a Solid behaviour. Each has a solid tag
+("chaserpass" / "runnerpass" / "crownpass"); scripts/mods.js (section 10) tells every player which tag to ignore.
 Draw them with the Gate tool in the map editor. Re-running redraws the pictures and keeps the objects.
 """
 import copy
@@ -24,6 +26,7 @@ GATES = {
     # name: (fill colour, stripe colour)
     "gate_chaser": ((255, 90, 60, 110), (255, 130, 90, 235)),
     "gate_runner": ((40, 210, 200, 110), (90, 245, 235, 235)),
+    "gate_crown": ((255, 190, 30, 120), (255, 225, 90, 240)),
 }
 
 

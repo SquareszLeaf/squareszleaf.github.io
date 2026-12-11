@@ -180,10 +180,11 @@ const GRID = 10;
 const JUMP = { speed: 600, jump: 1000, gravity: 2000 };  // normal player movement (scripts/mods.js)
 const COLORS = { block: "#ff5d8f", jumpthru: "#ffcf7a", spawner: "#ffd84a", pad: "#4de0c0", fish: "#ff9a3c",
   teleport: "#b46bff", decor: "#9aa0ad", path: "#ff9a3c", asset: "#7ad3ff", gate: "#ff7a50", climb: "#9b8cff" };
-// gates: walls only some players get through (tools/add_gates.py makes the two types, mods.js does the rest)
+// gates: walls only some players get through (tools/add_gates.py makes the types, mods.js does the rest)
 const GATES = {
-  gate_chaser: { label: "Chasers", long: "Chasers: whoever is \"it\" (crown mode: everyone without the crown)", color: "#ff7a50" },
-  gate_runner: { label: "Runners", long: "Runners: everyone not \"it\" (crown mode: whoever has the crown)", color: "#3fe0d2" },
+  gate_chaser: { label: "Chasers", long: "Chasers: whoever is \"it\" (crown mode: everyone without the crown)", color: "#ff7a50", tag: "chaserpass" },
+  gate_runner: { label: "Runners", long: "Runners: everyone not \"it\" (crown mode: whoever has the crown)", color: "#3fe0d2", tag: "runnerpass" },
+  gate_crown: { label: "Crown", long: "Crown: only whoever is \"it\" (crown mode: whoever has the crown)", color: "#ffc21e", tag: "crownpass" },
 };
 // imported pictures: what players do when they run into one
 const ASSET_MODES = { solid: "Solid (like ground)", jumpthru: "Jump-through (stand on top)", none: "Walk-through (decoration)" };
@@ -245,7 +246,7 @@ function frameFrom(a) {
 // collision mode of an imported picture's type, from its behaviours (same rule as tools/map_tool.py)
 function assetMode(t) { return t.behs.includes("Jumpthru") ? "jumpthru" : t.behs.includes("Solid") ? "solid" : "none"; }
 // decoration objects offered in the Decor tool even before any are placed on a map
-const DECOR_SETS = ["water_decor"];
+const DECOR_SETS = ["water_decor", "finish_flag"];  // finish_flag: tools/add_finish.py (a crown-race finish)
 
 async function loadProject() {
   P = (await (await fetch("../data.json", { cache: "no-store" })).json()).project;
@@ -1485,7 +1486,7 @@ canvas.addEventListener("pointerup", () => {
 });
 
 function addGate(x, y, w, h) {
-  addTiledWall(gateWho, [[true, gateWho === "gate_chaser" ? "chaserpass" : "runnerpass"]], x, y, w, h);
+  addTiledWall(gateWho, [[true, GATES[gateWho].tag]], x, y, w, h);
 }
 // gates and climb walls: solid tiled pictures drawn like ground
 function addTiledWall(typeName, behProps, x, y, w, h) {
@@ -1503,7 +1504,7 @@ function addTiledWall(typeName, behProps, x, y, w, h) {
 function setGateWho(it, name) {
   change(() => {
     it.inst[1] = typeByName[name].i;
-    it.inst[4] = [[true, name === "gate_chaser" ? "chaserpass" : "runnerpass"]];
+    it.inst[4] = [[true, GATES[name].tag]];
     rebuild();
   });
 }

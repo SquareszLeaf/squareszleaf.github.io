@@ -383,7 +383,7 @@ def _set_asset_mode(p, ids, ti, mode):
 
 
 # gates (tools/add_gates.py): walls only some players get through; mods.js reads the solid tag
-GATE_TAGS = {"gate_chaser": "chaserpass", "gate_runner": "runnerpass"}
+GATE_TAGS = {"gate_chaser": "chaserpass", "gate_runner": "runnerpass", "gate_crown": "crownpass"}
 
 
 def fix_instances(p):

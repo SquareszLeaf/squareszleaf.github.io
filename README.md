@@ -28,9 +28,13 @@ Opens the map editor at http://localhost:5501/tools/map-editor.html.
   Changing the collision mode or hitbox changes every copy of that picture on every map.
   Tick **Pixel art** (when importing, or on the picture afterwards) for pixel art: the game scales it up with sharp
   square pixels instead of blurring it (the list is `images/pixel_art.json`; `scripts/mods.js` section 14 does it).
-- **Gate**: a striped wall only one side can run through. **Chasers** (orange, whoever is "it"; in crown mode everyone
-  without the crown) or **Runners** (teal, everyone else). Pick who in the tool options or on a selected gate.
+- **Gate**: a striped wall only some players can run through. **Chasers** (orange, whoever is "it"; in crown mode everyone
+  without the crown), **Runners** (teal, everyone else) or **Crown** (gold, only whoever is "it": the crown holder in
+  crown mode). Pick who in the tool options or on a selected gate.
   The objects come from `python3 tools/add_gates.py`; `scripts/mods.js` section 10 does the rest.
+- **Finish flag** (Decor tool, `finish_flag`): put one on a map and it becomes a crown race. It always plays in crown
+  mode, and the crown holder touching the flag wins on the spot (clones don't count). Hide it behind Crown gates so
+  only the crown holder can reach it. The object comes from `python3 tools/add_finish.py`; the rules are in `scripts/mods.js` section 9.
 - **Climb wall**: jump into its side and you stick to it, leaning away from it, then slide down slowly (speeding up to a
   limit). Press jump to kick off it, away from the wall and upward, so two facing walls make a shaft you can climb.
   The object comes from `python3 tools/add_climb_wall.py`; `scripts/mods.js` section 11 does the rest (tweak
@@ -73,6 +77,14 @@ type a **Title**, build it and **Save**. Saving also takes the picture shown on 
 **Show on the EXTRA MAPS page** to hide one you're still working on. An extra map has no teleporters unless you add some.
 The button comes from `python3 tools/add_extra_maps.py`; the page is `scripts/mods.js` section 13.
 
+**TOWER** (`map_tower`) is a crown race up 6 sections that get harder going up: Base Camp, Scaffolding, The Shaft,
+Conveyor, Needles, Crown Summit. The finish room at the top is behind two Crown hatches. Chasers get their own
+shortcut chutes (orange doors) to catch up, and the crown holder gets one (gold door) in Base Camp.
+
+`node tools/check_map.mjs <map>` checks a map by simulating the game's jumps (and wall kicks, trampolines and fish)
+from every spot you can stand on. It says how high you can get, whether the crown holder and the chasers can reach a
+finish flag, which platforms nobody can land on, and the easiest route up with how much room each jump gives you.
+
 ## Mods
 
 Game changes live in `scripts/mods.js` (the exported engine in `scripts/c3runtime.js` is left untouched).
@@ -84,6 +96,8 @@ GAME SETTINGS on the "choose map" screen has four extra rows and a 300 second TI
 
 - **MODE: NORMAL / CROWN.** In crown mode "it" holds a crown, and whoever has it when time runs out wins. A shield stops people stealing the crown from you.
 - **POINTS: ON / OFF.** Timers under the clock count how long each player has been "it". When time runs out, the most time loses (or wins, in crown mode).
+  Catch-up: the further behind first place you are, the faster you run (up to 1.5x: about 1.14x at 10 seconds behind,
+  1.32x at 30, 1.43x at 60). Tweak `CATCHUP_MAX` / `CATCHUP_TAU` in `scripts/mods.js` section 9.
 - **TAGBACKS: ON / OFF.** OFF means the player who just stopped being "it" can't get it straight back for 1 second (a ring shows around them).
 - **MAP: SAME / RANDOM.** RANDOM makes RESTART on the game-over screen go to a different map each round.
 - **TIME: 300** (5 minutes), next to 60 / 120 / 180.
