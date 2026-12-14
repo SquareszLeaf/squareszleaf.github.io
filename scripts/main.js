@@ -2009,7 +2009,7 @@
         window["c3_runtimeInterface"] = new self.RuntimeInterface({
             useWorker: enableWorker,
             workerMainUrl: "workermain.js",
-            engineScripts: ["scripts/c3runtime.js", "scripts/mods_tables.js", "scripts/mods.js"],
+            engineScripts: ["scripts/c3runtime.js", "scripts/mods_tables.js", "scripts/mods.js", "scripts/online.js"],
             projectScripts: [],
             mainProjectScript: "",
             scriptFolder: "scripts/",

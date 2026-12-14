@@ -1,0 +1,10 @@
+{
+  "name": "taggame-lobby",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lobby server for online Tag (relays messages between the host and joiners)",
+  "main": "lobby.js",
+  "scripts": { "start": "node lobby.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}

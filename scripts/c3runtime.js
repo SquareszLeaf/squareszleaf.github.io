@@ -63228,6 +63228,118 @@ void main(void) {
             const n0 = p._GetNode(0);
             return () => (n0.ExpObject() - 50);
         },
+        () => "player5_osn",
+        () => "player5_mobile",
+        () => "player5_pc",
+        () => "player5_pc2",
+        () => "player6_osn",
+        () => "player6_mobile",
+        () => "player6_pc",
+        () => "player6_pc2",
+        () => "player7_osn",
+        () => "player7_mobile",
+        () => "player7_pc",
+        () => "player7_pc2",
+        () => "player8_osn",
+        () => "player8_mobile",
+        () => "player8_pc",
+        () => "player8_pc2",
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 5, 6);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 5, 6, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 5, 6, 7, 8);
+        },
+        () => 15751840,
+        () => 2002175,
+        () => 12476415,
+        () => 15453470,
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 4, 5);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 5);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(2, 3, 4, 5, 6);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 3, 4, 5, 6);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 4, 5, 6);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 5, 6);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 6);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(2, 3, 4, 5, 6, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 3, 4, 5, 6, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 4, 5, 6, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 5, 6, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 6, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 5, 7);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(2, 3, 4, 5, 6, 7, 8);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 3, 4, 5, 6, 7, 8);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 4, 5, 6, 7, 8);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 5, 6, 7, 8);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 6, 7, 8);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 5, 7, 8);
+        },
+        p => {
+            const f0 = p._GetNode(0).GetBoundMethod();
+            return () => f0(1, 2, 3, 4, 5, 6, 8);
+        }
 ];
 
 

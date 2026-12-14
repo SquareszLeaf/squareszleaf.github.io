@@ -10,7 +10,7 @@ m = re.search(r'self\.C3_GetObjectRefTable = function\(\) \{\s*return \[(.*?)\];
 refs = [x.strip().split('.')[-1] for x in m.group(1).split(',') if x.strip()]
 d = json.load(open('data.json'))['project']
 objs = [o[0] for o in d[3]]
-PLAYERS = {'p1', 'p2', 'p3', 'p4'}
+PLAYERS = {f'p{k}' for k in range(1, 9)}
 # constant expressions used by the powerup actions (index -> value, from C3_ExpressionFuncs)
 CONST = {165: 1200, 167: 600, 169: 1500, 159: 1800, 161: 1000, 170: 2000, 182: 200, 166: 7}
 NORMAL = {'speed': 600, 'jump': 1000, 'gravity': 2000}
@@ -107,7 +107,11 @@ for es in d[6]:
 # to the other. mods.js decides whether a tag may happen (shields, crown mode, no tagbacks), and
 # skips the whole sub-event (puff, sound, ...) when it may not.
 VODA = 149186097776654
-PLAYER_NUM = {0: 1, 20: 2, 38: 3, 42: 4}  # constant expressions 0/20/38/42 are 1/2/3/4
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from add_players import Exprs
+_ex = Exprs()
+PLAYER_NUM = {i: int(_ex.const(i)) for i in range(len(_ex.funcs)) if _ex.const(i) in [str(k) for k in range(1, 9)]}
 tags = {}
 
 def collect_tags(evs):

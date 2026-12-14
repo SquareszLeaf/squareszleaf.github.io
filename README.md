@@ -88,6 +88,11 @@ finish flag, which platforms nobody can land on, and the easiest route up with h
 ## Mods
 
 Game changes live in `scripts/mods.js` (the exported engine in `scripts/c3runtime.js` is left untouched).
+**Double jump** powerup: press jump again in the air, for 7 seconds. Each extra pickup adds another air jump (up to 3) and
+more time; landing or grabbing a climb wall gives them back. The code is `scripts/mods.js` section 15 (`DOUBLE_JUMP_SECONDS`);
+its picture, `images/double_jump.png`, is made from `images/double_jump_powerup.png` by `python3 tools/patch_data.py`
+(delete it first to remake it).
+
 `scripts/mods_tables.js` is generated from `data.json` by `python3 tools/gen_powerup_tables.py`; re-run it if the powerup, clone or tag events in `data.json` change.
 
 ## Game modes
@@ -96,13 +101,38 @@ GAME SETTINGS on the "choose map" screen has four extra rows and a 300 second TI
 
 - **MODE: NORMAL / CROWN.** In crown mode "it" holds a crown, and whoever has it when time runs out wins. A shield stops people stealing the crown from you.
 - **POINTS: ON / OFF.** Timers under the clock count how long each player has been "it". When time runs out, the most time loses (or wins, in crown mode).
-  Catch-up: the further behind first place you are, the faster you run (up to 1.5x: about 1.14x at 10 seconds behind,
-  1.32x at 30, 1.43x at 60). Tweak `CATCHUP_MAX` / `CATCHUP_TAU` in `scripts/mods.js` section 9.
+  Catch-up: while you're chasing (crown mode: you haven't got the crown; normal tag: you're "it"), the further behind
+  first place you are, the faster you run (up to 1.5x: about 1.14x at 10 seconds behind, 1.32x at 30, 1.43x at 60).
+  When you stop chasing, the boost drains back to normal over 3 seconds, so you get a head start.
+  Tweak `CATCHUP_MAX` / `CATCHUP_TAU` / `CATCHUP_FADE` in `scripts/mods.js` section 9.
 - **TAGBACKS: ON / OFF.** OFF means the player who just stopped being "it" can't get it straight back for 1 second (a ring shows around them).
 - **MAP: SAME / RANDOM.** RANDOM makes RESTART on the game-over screen go to a different map each round.
 - **TIME: 300** (5 minutes), next to 60 / 120 / 180.
 
 The buttons, pictures and variables are added to `data.json` by `python3 tools/add_game_modes.py`; the rules are in `scripts/mods.js` (sections 9 and 12).
+
+## Online play
+
+The online copy of the game runs on the lobby server (`server/`), not on GitHub Pages, so the **ONLINE** button only
+shows there (and when running the server locally). Local 2–4 player games work the same everywhere.
+
+- **ONLINE** (bottom right of the main menu): type a name, then **HOST A GAME** to get a 4-letter code, or type a
+  friend's code and **JOIN**. Up to 8 players, one per colour; tap a free colour in the lobby to switch to it.
+- The host presses **CHOOSE MAP**, picks settings and a map as usual, and everyone in the lobby starts together.
+  Whoever joins during a round watches until the next one. **LEAVE** (top left) leaves; if the host leaves, the lobby closes.
+- Your own player moves on your own screen straight away; everyone else is shown about 0.1s behind, smoothed. The host's
+  game is the real one: powerups, teleports, the timer, points and the win screen all come from it. A tag counts when
+  the chaser touches someone on the chaser's own screen (the host checks they really were close, allowing for how far
+  behind the chaser saw them, and the player just tagged can't tag straight back during that same touch).
+- The list in the top right shows everyone's colour and name, and marks who's "it" (or has the crown).
+- Nobody moves until everyone's map has loaded (the host waits up to 10 seconds), then the game's 3-2-1 starts on every
+  screen at the same moment (allowing for each player's ping).
+- The ` key shows ping and sync details in the corner; they also go to the server's log (`server/README.md`).
+- Players 5–8 (purple, orange, pink, cyan) only exist online. They come from `python3 tools/add_players.py`.
+- The code is `scripts/online.js`; `scripts/mods.js` exports what it needs as `self.TagMods`.
+  Running the server and updating the online copy: `server/README.md`.
+- Online tests: `server/test/` plays scripted rounds (host + 2 joiners, with fake lag) on `map_test`, a hidden map with
+  every feature (`python3 tools/make_test_map.py`; open any map with `?testmap=map_test` to try it locally). See `server/README.md`.
 
 ## Intro video
 

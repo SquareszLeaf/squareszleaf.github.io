@@ -1,4 +1,4 @@
-"""One-off patch of data.json: evil star item frames, extra clones per clone pickup,
+"""One-off patch of data.json: evil star and double jump item frames, extra clones per clone pickup,
 and the water map's island on the "choose map" screen.
 
 Safe to re-run: each step checks whether it was already applied.
@@ -30,10 +30,22 @@ def new_sid():
 item = next(o for o in d[3] if o[0] == 'item')
 frames = item[7][0][7]
 evil = ['images/evil_star.png', os.path.getsize('images/evil_star.png'), 0, 0, 256, 256, False, 1, 0.5, 0.5, [], []]
-wanted = [copy.deepcopy(frames[4]), evil]
+#        frame 12 is the double jump powerup. The sprite shrinks a picture that's smaller than the others, so
+#        its 180px original (double_jump_powerup.png) is cropped and scaled to their 256px: double_jump.png
+DOUBLE_JUMP = 'images/double_jump.png'
+if not os.path.exists(DOUBLE_JUMP):
+    from PIL import Image
+    pic = Image.open('images/double_jump_powerup.png').convert('RGBA')
+    x0, y0, x1, y1 = pic.getchannel('A').point(lambda a: 255 if a > 20 else 0).getbbox()
+    half = max(x1 - x0, y1 - y0) / 2 + 1
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    box = tuple(round(v) for v in (cx - half, cy - half, cx + half, cy + half))
+    pic.crop(box).resize((256, 256), Image.LANCZOS).save(DOUBLE_JUMP, optimize=True)
+double = [DOUBLE_JUMP, os.path.getsize(DOUBLE_JUMP), 0, 0, 256, 256, False, 1, 0.5, 0.5, [], []]
+wanted = [copy.deepcopy(frames[4]), evil, double]
 if frames[10:] != wanted:
     frames[10:] = wanted
-    print('evil star frames set: 10 = star look, 11 = evil face')
+    print('item frames set: 10 = star look, 11 = evil face, 12 = double jump')
 
 # --- 2. more clones: duplicate the clone-spawning sub-events
 def resid(e):

@@ -21,6 +21,7 @@
 // 12. Settings extras    - a 300 second TIME option, and MAP: RANDOM (RESTART picks another map)
 // 13. Extra maps         - the EXTRA MAPS page: every map made in the map editor that isn't an island
 // 14. Pixel art          - pictures ticked "Pixel art" in the map editor are drawn with sharp pixels (no blur)
+// 15. Double jump        - a powerup: jump again in the air
 {
     const C3 = self.C3;
     const T = self.TagModTables;
@@ -28,8 +29,11 @@
     const PlatActs = C3.Behaviors.Platform.Acts;
     const SpriteActs = C3.Plugins.Sprite.Acts;
 
-    const PLAYERS = ["p1", "p2", "p3", "p4"];
-    const SKINS = { p1: "red_skin", p2: "blue_skin", p3: "yellow_skin", p4: "green_skin" };
+    // p5..p8 (purple, orange, pink, cyan) come from tools/add_players.py; local games use 2-4 of them,
+    // online lobbies up to 8.
+    const PLAYERS = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+    const COLORS = ["red", "blue", "yellow", "green", "purple", "orange", "pink", "cyan"];
+    const SKINS = Object.fromEntries(PLAYERS.map((p, i) => [p, COLORS[i] + "_skin"]));
     // player instance variables are at different indexes on p1..p4, so look them up by name:
     //   MOVE    0 = auto-run left, 1 = auto-run right, 99 = keyboard controlled (anything else: stand)
     //   isDecoy 1 on clones, 0 on real players
@@ -42,9 +46,18 @@
 
     const rand = (a, b) => a + Math.random() * (b - a);
 
+    // scripts/online.js (online lobbies) fills these in; local games leave them empty
+    //   joiner        true on a joiner's screen: the host decides the timer, points, the finish flag, ...
+    //   tagGate(runtime, from, to)  false = this tag doesn't count (the chaser's own screen decides)
+    //   fishPos(inst) [x, y] where the host has this fish, or null
+    //   remoteRiders()  host: players moved by their owner's game, as fish riders (they stand where their owner says)
+    const hooks = {};
+
     function currentSID(runtime) {
-        const act = runtime.GetCurrentAction();
-        return act ? act.GetSID() : 0;
+        try {
+            const act = runtime.GetCurrentAction();
+            return act ? act.GetSID() : 0;
+        } catch { return 0; }  // called from outside the events (scripts, server/test)
     }
 
     // ---------------------------------------------------------------- 1. resume countdown
@@ -119,6 +132,7 @@
                 buffs: new Map(),  // buff name -> Map(stat -> { value, stacks })
                 evilUntil: 0,
                 tint: null,
+                airJumps: 0, airUntil: 0, airUsed: 0,  // double jump (section 15)
             };
             playerStates.set(inst, st);
         }
@@ -222,12 +236,17 @@
     const EVIL_SPEED = 0.5;         // speed multiplier per stack
     const EVIL_TINT = [0.75, 0.45, 1];
     const ITEM_SPAWN_FRAME_SID = 948433237008764;  // "item: set frame to choose(...)" after spawning
-    const REAL_FRAMES = [0, 1, 2, 3, 4, 5, 6, 9];  // what that choose(...) picks from
+    const CHOOSE_FRAMES = [0, 1, 2, 3, 4, 5, 6, 9];  // what that choose(...) picks from
+    const DOUBLE_JUMP_FRAME = 12;   // section 15's powerup, as likely as each of those
+    const REAL_FRAMES = [...CHOOSE_FRAMES, DOUBLE_JUMP_FRAME];
     const EVIL_LIFETIME = 60;       // seconds nobody grabs it: everyone's spotted it, so it becomes a real powerup
 
     const origSetAnimFrame = SpriteActs.SetAnimFrame;
     SpriteActs.SetAnimFrame = function (frame) {
-        if (currentSID(this._runtime) === ITEM_SPAWN_FRAME_SID && Math.random() < EVIL_CHANCE) frame = EVIL_FRAME;
+        if (currentSID(this._runtime) === ITEM_SPAWN_FRAME_SID) {
+            if (Math.random() < EVIL_CHANCE) frame = EVIL_FRAME;
+            else if (Math.random() < 1 / REAL_FRAMES.length) frame = DOUBLE_JUMP_FRAME;
+        }
         return origSetAnimFrame.call(this, frame);
     };
 
@@ -279,6 +298,15 @@
         setTint(runtime, st, skinOf(runtime, player, name), true);
     }
 
+    // [player, its name] of whoever can pick this item up right now
+    function whoTouches(runtime, item) {
+        const coll = runtime.GetCollisionEngine();
+        for (const name of PLAYERS)
+            for (const p of runtime.GetObjectClassByName(name).GetInstances())
+                if (!p.IsDestroyed() && coll.TestOverlap(p, item) && canPickUp(runtime, p, name)) return [p, name];
+        return null;
+    }
+
     const isEvil = item => {
         const f = item.GetSdkInstance()._currentFrameIndex;
         return f === EVIL_FRAME || f === EVIL_FACE_FRAME;
@@ -296,8 +324,8 @@
     }
 
     function tickEvil(runtime, now) {
+        if (hooks.joiner) return;  // online, the host's game picks the stars up and slows (and colours) whoever got one
         const itemCls = runtime.GetObjectClassByName("item");
-        const coll = runtime.GetCollisionEngine();
         for (const name of PLAYERS) {
             const cls = runtime.GetObjectClassByName(name);
             for (const p of cls.GetInstances()) {
@@ -322,14 +350,8 @@
                 continue;
             }
             flashEvil(item, now);
-            pick: for (const name of PLAYERS) {
-                for (const p of runtime.GetObjectClassByName(name).GetInstances()) {
-                    if (!p.IsDestroyed() && coll.TestOverlap(p, item) && canPickUp(runtime, p, name)) {
-                        pickUpEvil(runtime, p, name, item, now);
-                        break pick;
-                    }
-                }
-            }
+            const by = whoTouches(runtime, item);
+            if (by) pickUpEvil(runtime, ...by, item, now);
         }
     }
 
@@ -402,7 +424,7 @@
     // The game only gives real players walking dust and the lean on slopes, so clones were easy
     // to spot. Clones get the same: their own dust emitter at their feet while running on the
     // ground, and leaning into the slope marker ("naklon") they're touching, eased like the game does.
-    const STEP_PARTS = { p1: "step_part", p2: "step_part2", p3: "step_part3", p4: "step_part4" };
+    const STEP_PARTS = Object.fromEntries(PLAYERS.map((p, i) => [p, i ? "step_part" + (i + 1) : "step_part"]));
     const cloneDust = new Map();  // clone inst -> its dust emitter
 
     // The game's "player jumped / started falling" events play the jump animation on every skin of
@@ -589,7 +611,8 @@
     // ---------------------------------------------------------------- 6. custom maps
     // maps/<layout>.json (written by the map editor, tools/map-editor.html) adds what the game's
     // events don't know about:
-    //   starts    [[x,y] x4]             where p1..p4 start (otherwise the game's random spot)
+    //   starts    [[x,y] x4]             where p1..p4 start (otherwise the game's random spot);
+    //                                    p5..p8 start next to p1..p4's spots
     //   teleports [{a:[x,y], b:[x,y]}]   teleporter pairs, one picked per round ([] = no teleporters)
     //   fish      [{uid, path:[[x,y(,stop)]..], speed, mode:"loop"|"pingpong"|"ferry", pause, delay, home, getOff, flip}]
     //             fish are jump-through platforms that swim along their path
@@ -653,7 +676,7 @@
             round.fish.push({ inst, plan, flip: f.flip !== false, w: Math.abs(inst.GetWorldInfo().GetWidth()),
                 ferry: plan.mode === "ferry" ? { at: 0, leg: null, t: 0, board: null, idle: 0, last: null, wait: new Set() } : null });
         }
-        placeStarts(runtime);
+        if (!hooks.joiner) placeStarts(runtime);
     }
 
     function placeStarts(runtime) {
@@ -661,10 +684,11 @@
         if (!starts) return;
         PLAYERS.forEach((name, i) => {
             const cls = runtime.GetObjectClassByName(name);
-            const s = starts[i];
+            const s = starts[i] || (starts.length && starts[i % starts.length]);
             if (!cls || !s) return;
+            const dx = starts[i] ? 0 : 60 * (i % 2 ? -1 : 1);  // players 5-8 share 1-4's spots, a step aside
             for (const p of cls.GetInstances())
-                if (!p.IsDestroyed() && getVar(p, "isDecoy") === 0) setPos(p, s[0], s[1]);
+                if (!p.IsDestroyed() && getVar(p, "isDecoy") === 0) setPos(p, s[0] + dx, s[1]);
         });
     }
 
@@ -777,8 +801,8 @@
 
     function tickMap(runtime, now) {
         if (!round) return;
-        if (round.ticks++ < 3) placeStarts(runtime);  // in case the first tick's events moved them
-        if (round.extras.teleports) {
+        if (round.ticks++ < 3 && !hooks.joiner) placeStarts(runtime);  // in case the first tick's events moved them
+        if (round.extras.teleports && !hooks.joiner) {
             const t1 = runtime.GetObjectClassByName("teleport1"), t2 = runtime.GetObjectClassByName("teleport2");
             // after each trip the game moves the teleporters by giving teleport1 a new "pos" (spot
             // number): when it does, move ours to one of the map's other pairs
@@ -798,7 +822,8 @@
         const riders = round.fish.length ? fishRiders(runtime) : [];
         for (const f of round.fish) {
             if (f.inst.IsDestroyed()) continue;
-            const [x, y] = pathPoint(f.plan, f.ferry ? ferryDistance(f, riders, now) : fishDistanceAt(f.plan, t));
+            const [x, y] = (hooks.fishPos && hooks.fishPos(f.inst))
+                || pathPoint(f.plan, f.ferry ? ferryDistance(f, riders, now) : fishDistanceAt(f.plan, t));
             const wi = f.inst.GetWorldInfo();
             const ox = wi.GetX(), oy = wi.GetY();
             const dx = x - ox;
@@ -809,7 +834,7 @@
                 if (wi.GetWidth() !== w) wi.SetWidth(w);
             }
             setPos(f.inst, x, y);
-            for (const r of riders) carryRider(coll, r, f.inst, x - ox, y - oy, was.has(r));
+            for (const r of riders) if (!r.remote) carryRider(coll, r, f.inst, x - ox, y - oy, was.has(r));
         }
         runtime.UpdateRender();
     }
@@ -830,6 +855,7 @@
                 if (plat && plat._IsEnabled()) out.push({ inst, plat });
             }
         }
+        if (hooks.remoteRiders) out.push(...hooks.remoteRiders());  // online: they count for ferries, their own game carries them
         return out;
     }
 
@@ -966,8 +992,8 @@
     // everything the maps park above their top edge at the start of a round (the map's own walls,
     // ceiling and decorations up there are left alone)
     const PARKED = new Set([
-        "red_skin", "blue_skin", "yellow_skin", "green_skin", "shield1", "shield2", "shield3", "shield4",
-        "Sprite2", "star_part", "step_part", "step_part2", "step_part3", "step_part4",
+        ...Object.values(SKINS), ...PLAYERS.map((p, i) => "shield" + (i + 1)), ...Object.values(STEP_PARTS),
+        "Sprite2", "star_part",
         "teleport1", "teleport2", "trumpline_partciles",
     ]);
     function parkAway(runtime) {
@@ -999,15 +1025,18 @@
     //    seconds of points between you and first place (crown mode: the most crown time is first; normal tag:
     //    the least time as "it" is). 10s behind is about x1.14, 30s x1.32, 60s x1.43. It goes on top of
     //    whatever speed the game sets (powerups, stuns...), and your clones get it too.
+    //    You only get it while you're chasing (crown mode: you haven't got the crown; normal tag: you're "it").
+    //    When you stop chasing it doesn't switch off at once: it drains back to normal over CATCHUP_FADE
+    //    seconds, so you get a head start to get away.
     // A map with a finish_flag on it (tools/add_finish.py, the tower map) is a crown race: it always
     // plays in crown mode (the setting itself is left alone for the next map), and the crown holder
     // touching the flag wins the round on the spot. Only the real player counts, not their clones.
     const MODE_VARS = { crown: 418230571906311, points: 418230571906312, noTagback: 418230571906313 };
     const VODA_SID = 149186097776654, TIMER_SID = 788414913525630, PLAYERS_COUNT_SID = 771156398002663;
     const TAGBACK_TIME = 1;           // seconds
-    const POINT_COLORS = ["#ff6060", "#55aaff", "#ffd84a", "#66dd70"];
+    const POINT_COLORS = ["#ff6060", "#55aaff", "#ffd84a", "#66dd70", "#b070ff", "#ff9a30", "#ff6ec7", "#40d8f0"];
     const modes = { crown: false, points: false, noTagback: false };
-    const game = { itTime: [0, 0, 0, 0], lastTag: null, decided: true };
+    const game = { itTime: PLAYERS.map(() => 0), lastTag: null, decided: true };
     const blockedTag = new Map();     // tag SetVar SID -> tick it was blocked on
     const tagOfAction = new Map();    // puff/sound/... action SID -> its tag's SetVar SID
     for (const [sid, [, , others]] of T.TAGS || []) for (const a of others) tagOfAction.set(a, sid);
@@ -1025,6 +1054,7 @@
     const shielded = inst => !!inst && getVar(inst, "shield") === 1;  // set to 1 by the shield powerup
 
     function tagAllowed(runtime, from, to) {
+        if (hooks.tagGate && !hooks.tagGate(runtime, from, to)) return false;
         // normally a shield protects you from being tagged; in crown mode it protects the crown holder
         if (shielded(picked(runtime, modes.crown ? from : to))) return false;
         const last = game.lastTag;
@@ -1070,7 +1100,8 @@
         if (!layout || !isMap(layout)) return;
         for (const k in MODE_VARS) modes[k] = varValue(runtime, MODE_VARS[k]) === 1;
         if (finishFlags(runtime).length) modes.crown = true;  // a crown race
-        game.itTime = [0, 0, 0, 0];
+        game.itTime = PLAYERS.map(() => 0);
+        catchUp = [];
         game.lastTag = null;
         game.decided = false;
         const frame = (name, f) => {
@@ -1087,6 +1118,8 @@
     }
 
     const CATCHUP_MAX = 1.5, CATCHUP_TAU = 30;  // speed limit, and seconds behind for ~63% of the way there
+    const CATCHUP_FADE = 3;                     // seconds to drain back to normal speed after you stop chasing
+    let catchUp = [];                           // per player: { m, chasing, fadeFrom, fadeAt }
     // The Platform behaviour's max speed: remember what the game sets, run at that times the player's catch-up.
     // Reading it gives the game's value back, so events that read it and set it again don't stack it up.
     const PlatProto = C3.Behaviors.Platform.Instance.prototype;
@@ -1106,12 +1139,23 @@
         origSetMax.call(plat, plat._rawMaxSpeed * m);
     }
     function tickCatchUp(runtime) {
+        if (hooks.joiner) return;  // the host works it out and sends the speeds
         const n = playersInGame(runtime);
         const times = game.itTime.slice(0, n);
         const first = modes.crown ? Math.max(...times) : Math.min(...times);
+        const it = varValue(runtime, VODA_SID), now = runtime.GetGameTime();
         PLAYERS.forEach((name, k) => {
-            const behind = modes.points && k < n ? Math.abs(first - game.itTime[k]) : 0;
-            const m = 1 + (CATCHUP_MAX - 1) * (1 - Math.exp(-behind / CATCHUP_TAU));
+            const c = catchUp[k] || (catchUp[k] = { m: 1, chasing: false, fadeFrom: 1, fadeAt: 0 });
+            const chasing = modes.points && k < n && (modes.crown ? it !== k + 1 : it === k + 1);
+            if (chasing) {
+                const behind = Math.abs(first - game.itTime[k]);
+                c.m = 1 + (CATCHUP_MAX - 1) * (1 - Math.exp(-behind / CATCHUP_TAU));
+            } else {
+                if (c.chasing) { c.fadeFrom = c.m; c.fadeAt = now; }  // just stopped chasing: start draining
+                c.m = Math.max(1, c.fadeFrom - (c.fadeFrom - 1) * (now - c.fadeAt) / CATCHUP_FADE);
+            }
+            c.chasing = chasing;
+            const m = c.m;
             const cls = runtime.GetObjectClassByName(name);
             for (const p of cls ? cls.GetInstances() : []) {
                 const plat = p.GetBehaviorSdkInstanceFromCtor(C3.Behaviors.Platform);
@@ -1129,12 +1173,12 @@
     // "time's up" events show the game-over screen for whoever is "it", which in crown mode says WIN)
     function tickFinish(runtime) {
         const flags = finishFlags(runtime);
-        if (!flags.length || game.decided) return;
+        if (!flags.length || game.decided || hooks.joiner) return;
         const timerText = runtime.GetObjectClassByName("SpriteFont");
         const clock = timerText && timerText.GetInstances()[0];
         if (!clock || !clock.GetWorldInfo().IsVisible() || varValue(runtime, TIMER_SID) <= 0) return;
         const it = varValue(runtime, VODA_SID);
-        const holder = it >= 1 && it <= 4 && realPlayer(runtime, it);
+        const holder = it >= 1 && it <= PLAYERS.length && realPlayer(runtime, it);
         if (!holder) return;
         const engine = runtime.GetCollisionEngine();
         if (!flags.some(f => engine.TestOverlap(holder, f))) return;
@@ -1143,7 +1187,7 @@
     }
 
     function playersInGame(runtime) {
-        return Math.max(2, Math.min(4, varValue(runtime, PLAYERS_COUNT_SID) || 2));
+        return Math.max(2, Math.min(PLAYERS.length, varValue(runtime, PLAYERS_COUNT_SID) || 2));
     }
 
     function tickModes(runtime) {
@@ -1152,8 +1196,8 @@
         const timeLeft = varValue(runtime, TIMER_SID);
         const playing = !!clock && clock.GetWorldInfo().IsVisible() && timeLeft > 0;
         const it = varValue(runtime, VODA_SID);
-        if (modes.points && playing && it >= 1 && it <= 4) game.itTime[it - 1] += runtime.GetDt();
-        if (modes.points && !game.decided && timeLeft <= 0) {
+        if (modes.points && playing && it >= 1 && it <= PLAYERS.length && !hooks.joiner) game.itTime[it - 1] += runtime.GetDt();
+        if (modes.points && !game.decided && timeLeft <= 0 && !hooks.joiner) {
             // time's up: whoever was "it" the longest is the one the game-over screen shows
             const n = playersInGame(runtime);
             let best = it >= 1 && it <= n ? it : 1;
@@ -1293,6 +1337,7 @@
         const wi = dust.GetWorldInfo();
         wi.SetAngle(side < 0 ? 0 : Math.PI);
         wi.SetBboxChanged();
+        if (hooks.fx) hooks.fx("jump_part", wi.GetX(), wi.GetY(), "game", wi.GetAngle());  // online: everybody sees it
     }
 
     function tickClimb(runtime, now) {
@@ -1455,9 +1500,11 @@
             .sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true }));
     }
 
+    const MUTED = new Set(["fon"]);  // the background music: switched off for now (sound effects still play)
     const origPlay = C3.Plugins.Audio.Acts.Play;
     C3.Plugins.Audio.Acts.Play = function (...args) {
         const runtime = this._runtime;
+        if (Array.isArray(args[0]) && MUTED.has(args[0][0])) return;
         const r = origPlay.apply(this, args);
         if (currentSID(runtime) === EXTRA_TAP_SID) {
             try { extraPage.open(runtime); } catch (err) { console.error("[mods] extra maps error", err); }
@@ -1596,6 +1643,59 @@
             .catch(() => {});
     }
 
+    // ---------------------------------------------------------------- 15. Double jump
+    // The powerup (item frame 12, from tools/patch_data.py) lets you press jump again in the air. Like the
+    // others, another pickup makes it stronger (one more air jump, up to MAX_STACKS) and adds its time.
+    // Landing or grabbing a climb wall gives the air jumps back.
+    // The jump itself is the platform behavior's own double jump (so the game's jump sound and puff come with
+    // it), switched on only for the tick of a new press: left on, it would go off by itself after a wall kick
+    // with jump still held, and it never allows more than one.
+    const DOUBLE_JUMP_SECONDS = 7;
+
+    function pickUpDoubleJump(runtime, player, item, now) {
+        const wi = item.GetWorldInfo();
+        smoke(runtime, wi.GetX(), wi.GetY(), 6, 30);
+        runtime.DestroyInstance(item);
+        playSound(runtime, "boom");
+        const st = playerState(player);
+        st.airJumps = Math.min(st.airJumps + 1, MAX_STACKS);
+        st.airUntil = Math.min(Math.max(st.airUntil, now) + DOUBLE_JUMP_SECONDS, now + MAX_BUFF_SECONDS);
+    }
+
+    // before tickClimb, which takes the jump presses it uses: who has just pressed jump
+    function readJumps(runtime) {
+        for (const name of PLAYERS) for (const p of runtime.GetObjectClassByName(name).GetInstances()) {
+            const st = playerState(p);
+            const down = !!(st.plat._simJump || st.plat._jumpKey);
+            st.jumpPressed = down && !st.jumpDown;
+            st.jumpDown = down;
+        }
+    }
+
+    function tickDoubleJump(runtime, now) {
+        if (!hooks.joiner)  // online, the host's game says who picked it up and when it runs out
+            for (const item of [...runtime.GetObjectClassByName("item").GetInstances()]) {
+                if (item.IsDestroyed() || item.GetSdkInstance()._currentFrameIndex !== DOUBLE_JUMP_FRAME) continue;
+                const by = whoTouches(runtime, item);
+                if (by) pickUpDoubleJump(runtime, by[0], item, now);
+            }
+        for (const name of PLAYERS) for (const p of runtime.GetObjectClassByName(name).GetInstances()) {
+            const st = playerState(p), plat = st.plat, climb = climbStates.get(p);
+            if (st.airTry && plat._doubleJumped) {  // last tick's press did jump
+                st.airUsed++;
+                if (climb) climb.pressAt = -1;  // used up: it mustn't also kick off a wall you reach right after
+            }
+            st.airTry = false;
+            plat._enableDoubleJump = false;
+            if (!hooks.joiner && st.airJumps && now >= st.airUntil) st.airJumps = 0;
+            if (plat._IsOnFloor() || (climb && climb.side)) st.airUsed = 0;
+            // (a press that tickClimb turned into a wall kick isn't there any more)
+            if (!st.jumpPressed || !(plat._simJump || plat._jumpKey) || st.airUsed >= st.airJumps) continue;
+            plat._enableDoubleJump = plat._canDoubleJump = st.airTry = true;
+            plat._doubleJumped = false;
+        }
+    }
+
     // ---------------------------------------------------------------- per-tick hook
     let warned = false;
     function onPreTick(runtime) {
@@ -1620,12 +1720,22 @@
             tickModes(runtime);
             tickCatchUp(runtime);
             tickGates(runtime);
+            readJumps(runtime);
             tickClimb(runtime, now);
+            tickDoubleJump(runtime, now);
         } catch (err) {
             if (!warned) console.error("[mods] tick error", err);
             warned = true;
         }
     }
+
+    // for scripts/online.js
+    self.TagMods = { countdown,
+        PLAYERS, COLORS, SKINS, STEP_PARTS, POINT_COLORS, MODE_VARS, hooks, game, modes,
+        VODA_SID, TIMER_SID, PLAYERS_COUNT_SID, TIMESET_SID, MAP_VAR_SID, RANDOM_MAP_SID,
+        getVar, setVar, currentSID, skinOf, realPlayer, playSound, playerState, eventVar, varValue, isMap, tagAllowed,
+        closeExtraMaps: () => extraPage.close(),
+    };
 
     const poll = setInterval(() => {
         const runtime = self.c3_runtimeInterface && self.c3_runtimeInterface._localRuntime;
